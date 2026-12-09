@@ -115,6 +115,10 @@ def _is_error_result(result) -> bool:
     return False
 
 
+# How soon after a model-usage report an identical one counts as the same call's duplicate (see _observe_metric).
+DUPLICATE_USAGE_WINDOW_SECONDS = 2.0
+
+
 class CallMetricsCollector(FrameProcessor):
     def __init__(
         self,
@@ -154,6 +158,8 @@ class CallMetricsCollector(FrameProcessor):
         self.summary: dict | None = None
         self._errors = 0
         self._processing_seconds = 0.0
+        # The previous model-usage report (its identifying numbers, when it arrived), to spot the duplicate below.
+        self._last_llm_usage: tuple[tuple, float] | None = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -203,6 +209,20 @@ class CallMetricsCollector(FrameProcessor):
 
     def _observe_metric(self, data) -> None:
         if isinstance(data, LLMUsageMetricsData):
+            usage = data.value
+            report = (data.processor, data.model, usage.prompt_tokens, usage.completion_tokens, usage.cache_read_input_tokens)
+            now = self._monotonic()
+            # Groq's streaming reply carries its token usage on two chunks, and pipecat reports each one, so every
+            # model call arrived here twice, 0.1 to 0.2 s apart (confirmed 2026-11-30: one HTTP request to Groq, two
+            # identical reports; the daily token totals here ran about double Groq's own console). Counting both
+            # doubled the tokens, the cost and the model-call count. An identical report right behind the last
+            # counted one is that duplicate. Two real calls never match to the token inside that window: their
+            # prompts differ.
+            if self._last_llm_usage is not None:
+                last_report, last_at = self._last_llm_usage
+                if report == last_report and now - last_at <= DUPLICATE_USAGE_WINDOW_SECONDS:
+                    return
+            self._last_llm_usage = (report, now)
             provider = _provider_for(data.processor, data.model, self._groq_models, self._openrouter_model)
             bucket = self._llm[(provider, data.model)]
             bucket["prompt_tokens"] += data.value.prompt_tokens or 0

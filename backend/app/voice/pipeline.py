@@ -94,7 +94,7 @@ from app.voice.conversation_quality import ConversationQuality
 from app.voice.conversation_state import ConversationState
 from app.voice.conversation_style import ConversationStyleProcessor
 from app.voice.end_call_reliability_guard import EndCallReliabilityGuardProcessor
-from app.voice.eval_mode import EvalPassthrough
+from app.voice.eval_mode import EvalPassthrough, write_eval_metrics
 from app.voice import demo_mode
 from app.voice.escalation_phrase_guard import EscalationPhraseGuardProcessor
 from app.voice.exotel_serializer import DiagnosticExotelFrameSerializer
@@ -2004,6 +2004,8 @@ async def _run_pipeline_inner(
             if eval_mode or demo_mode.is_demo():
                 # An eval call (or the marketing site's public demo call) is not a lead or a guest: no
                 # hang-up, summary, e-mail or memory update. Only the lease bookkeeping stays.
+                if eval_mode:
+                    write_eval_metrics(call_metrics)
                 await _release_lease("pipeline_finished")
                 return
             # Closing our end of the Voicebot Applet's WebSocket stream only

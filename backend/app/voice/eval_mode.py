@@ -15,6 +15,7 @@ Nothing in here runs on a production call: `_run_pipeline(eval_mode=False)` is t
 default and every branch that reads `eval_mode` sits behind it.
 """
 
+import json
 import os
 from urllib.parse import urlsplit
 
@@ -77,3 +78,19 @@ def eval_route_authorized(token: str | None) -> bool:
     except RuntimeError:
         return False
     return True
+
+
+def write_eval_metrics(call_metrics) -> None:
+    """When EVAL_METRICS_FILE is set, write this run's measured call metrics (tokens, cached tokens, completions per
+    model, time to first byte, tool calls) there as JSON. The baseline runner (scripts/eval_baseline.py) sets it, one file
+    per scenario run, so cost and latency can be reported next to the pass or fail. Never raises, and does nothing
+    when the variable is unset."""
+    path = os.environ.get("EVAL_METRICS_FILE")
+    if not path:
+        return
+    try:
+        call_metrics.finalize(end_frame="eval", end_reason="eval", stt_audio_seconds=None, stt_model=None)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(call_metrics.summary or {}, handle)
+    except Exception:
+        pass

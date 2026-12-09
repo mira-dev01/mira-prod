@@ -73,6 +73,24 @@ def test_tokens_billed_to_provider_by_model_including_fallback():
     assert record.rule == CALL_METRICS_RULE
 
 
+def test_groq_usage_reported_twice_for_one_call_is_counted_once():
+    """Groq's stream carries usage on two chunks and pipecat reports both: one model call, two identical reports a
+    fraction of a second apart (confirmed live 2026-11-30). Counted twice, tokens, cost and model calls all doubled."""
+    clock = FakeClock()
+    c = _collector(clock)
+    c._observe(_llm_usage("openai/gpt-oss-120b", 24282, 75))
+    clock.now += 0.14
+    c._observe(_llm_usage("openai/gpt-oss-120b", 24282, 75))  # the duplicate
+    clock.now += 4.0
+    c._observe(_llm_usage("openai/gpt-oss-120b", 24282, 75))  # a later, genuinely separate call of the same size
+    clock.now += 0.1
+    c._observe(_llm_usage("openai/gpt-oss-120b", 24282, 75))  # and its duplicate
+
+    summary = c.finalize(end_frame="EndFrame", end_reason=None, stt_audio_seconds=None, stt_model=None)[0].metadata["summary"]
+    assert summary["llm"][0]["completions"] == 2
+    assert summary["llm"][0]["prompt_tokens"] == 2 * 24282
+
+
 def test_tool_calls_durations_errors_and_flags():
     clock = FakeClock()
     c = _collector(clock)

@@ -25,3 +25,6 @@ venv312/
 .impeccable/questions/
 backend/eval-runs/
 backend/*.eval.log
+
+# Output of backend/scripts/eval_baseline.py (results, report.html, bot logs)
+eval-runs/
