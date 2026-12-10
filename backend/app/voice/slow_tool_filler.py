@@ -137,25 +137,41 @@ DEFAULT_TOOL_FILLER_TEXT_OVERRIDES = {
     "negotiate_rate": DEFAULT_PRICING_FILLER_TEXTS,
 }
 
-# Phase 3 language-safety note (Step 6 of the brief): fillers are part of
-# the agent's spoken personality, so ideally a Hindi/Hinglish guest would
-# hear a Hindi/Hinglish filler in the same register. This processor does
-# NOT currently do that, deliberately: (1) it has no reference to
-# ConversationState/ConversationStyle at all today, so it has no signal to
-# select on without a real (if small) wiring change; (2) more importantly,
-# this repository has NO existing safe, gender-correct Hindi filler text
-# anywhere to model new phrases on -- the Phase 0 investigation confirmed
-# the female-persona/masculine-Hindi-verb mismatch is entirely unresolved
-# and no gender-agreement signal reaches the LLM or any hardcoded string
-# path today (see docs/how-it-works.md's Hindi/Persona findings). Writing
-# a new hardcoded Hindi filler phrase here risks introducing exactly that
-# same confirmed bug in a brand-new code path, for a feature whose whole
-# point is sounding natural, not stilted. Per Step 6's own instruction
-# ("do not invent a large new language system... report the limitation"),
-# this stays English-only in Phase 3. A Hindi/Hinglish guest still hears
-# an English filler line during a slow tool call today, same as before
-# this phase -- not a regression, just an unclosed gap, explicitly
-# reported rather than silently worked around.
+# Language (docs/conversational-building.md, F6). A Hindi or Hinglish guest used to hear an English filler,
+# because the one thing that made a Hindi line unsafe was grammatical gender: a first-person verb ("dekh rahi
+# hoon" / "dekh raha hoon") is wrong for the other voice, and nothing in this file knew the speaker's gender.
+# The pools below sidestep that instead of solving it: every line uses the inclusive "hum" form ("dekhte
+# hain", "dekh lete hain") or an imperative to the guest ("ruk jaiye"), which are correct for either voice.
+# tests/test_slow_tool_filler.py fails if a gendered first-person form is added. The language comes from
+# ConversationState.conversation_style (the hysteresis-smoothed style, not a single noisy turn); with no style
+# yet, or an English one, the English pools above are used exactly as before.
+HINGLISH_FILLER_TEXTS = [
+    "Ek minute, check karte hain.",
+    "Bas ek second, dekh lete hain.",
+    "Zara ruk jaiye, abhi dekhte hain.",
+]
+HINGLISH_PRICING_FILLER_TEXTS = [
+    "Ek second, rate check karte hain.",
+    "Bas ek minute, dekh lete hain.",
+    "Thoda ruk jaiye, abhi dekhte hain.",
+]
+HINDI_FILLER_TEXTS = [
+    "एक मिनट, देखते हैं।",
+    "बस एक सेकंड, देख लेते हैं।",
+    "ज़रा रुकिए, अभी देखते हैं।",
+]
+HINDI_PRICING_FILLER_TEXTS = [
+    "एक सेकंड, रेट देखते हैं।",
+    "बस एक मिनट, देख लेते हैं।",
+    "थोड़ा रुकिए, अभी देखते हैं।",
+]
+# (is this a pricing-style tool, language pool) -> the pool. English stays in the dicts above.
+_LANGUAGE_POOLS = {
+    ("HINGLISH", False): HINGLISH_FILLER_TEXTS,
+    ("HINGLISH", True): HINGLISH_PRICING_FILLER_TEXTS,
+    ("HINDI", False): HINDI_FILLER_TEXTS,
+    ("HINDI", True): HINDI_PRICING_FILLER_TEXTS,
+}
 
 
 class SlowToolFillerProcessor(FrameProcessor):
@@ -192,8 +208,10 @@ class SlowToolFillerProcessor(FrameProcessor):
         filler_texts: list[str] = DEFAULT_FILLER_TEXTS,
         tool_delay_overrides: dict[str, float] = DEFAULT_TOOL_DELAY_OVERRIDES,
         tool_filler_text_overrides: dict[str, list[str]] = DEFAULT_TOOL_FILLER_TEXT_OVERRIDES,
+        conversation_state=None,
     ):
         super().__init__()
+        self._conversation_state = conversation_state
         self._slow_tools = slow_tools
         self._delay_seconds = delay_seconds
         self._filler_texts = filler_texts
@@ -279,6 +297,16 @@ class SlowToolFillerProcessor(FrameProcessor):
             function_name=function_name, started_at=time.monotonic(), timer_task=timer_task
         )
 
+    def _filler_pool(self, function_name: str) -> list[str]:
+        """The phrase pool for this tool in the guest's current language: Hindi (Devanagari) or Hinglish when
+        the conversation style says so, otherwise the per-tool English pool."""
+        english = self._tool_filler_text_overrides.get(function_name, self._filler_texts)
+        style = getattr(self._conversation_state, "conversation_style", None)
+        if style is None or style.language == "ENGLISH":
+            return english
+        language = "HINDI" if style.language == "HINDI" and style.script == "DEVANAGARI" else "HINGLISH"
+        return _LANGUAGE_POOLS[(language, function_name in self._tool_filler_text_overrides)]
+
     async def _on_timeout(self, tool_call_id: str, function_name: str, delay: float):
         try:
             await asyncio.sleep(delay)
@@ -311,7 +339,7 @@ class SlowToolFillerProcessor(FrameProcessor):
             delay,
         )
 
-        filler_texts = self._tool_filler_text_overrides.get(function_name, self._filler_texts)
+        filler_texts = self._filler_pool(function_name)
         pool_key = id(filler_texts)
         index = self._next_filler_index.get(pool_key, 0)
         text = filler_texts[index % len(filler_texts)]

@@ -53,7 +53,7 @@ Entry point for the `negotiate_rate` tool. Tier-1/Tier-3-stub rule-based negotia
 
 1. Computes `asking_price` via `calculate_price(..., apply_discounts=False)`.
 2. Resolves the host's negotiation policy (`_get_host_negotiation_policy`, see Host discount policy below). If `negotiation_allowed` is `False`, returns a refusal (`refused=True`) with no discount, and points the guest to the host.
-3. Determines whether the guest is a **repeat guest**: prefers the real Guest Memory signal (`GuestProfile.total_stays >= 2`, host-scoped, via `_is_repeat_guest_for_host`) over the LLM-supplied `guest_loyalty` argument (`"returning"`/`"frequent"`); falls back to the LLM's claim only if no guest profile resolves.
+3. Determines whether the guest is a **repeat guest**: prefers the real Guest Memory signal (at least `REPEAT_GUEST_MIN_COMPLETED_STAYS` = 2 **completed stays** with this host -- bookings whose check-out has passed, matched on the guest's phone, `guest_booking_service.completed_stays` -- via `_is_repeat_guest_for_host`; phone calls are not stays) over the LLM-supplied `guest_loyalty` argument (`"returning"`/`"frequent"`); falls back to the LLM's claim only if no guest profile resolves.
 4. Picks a `discount_percent`:
    - Repeat guest + a `repeat_guest_same_host` rule exists → that rule's percent.
    - Else a `guest_requests` rule exists → that rule's percent.

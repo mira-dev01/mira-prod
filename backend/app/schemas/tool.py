@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.services.property.budget import BudgetBasis, BudgetConstraint, coerce_budget_basis, normalize_budget
+from app.services.property.price_band import PriceIntent, coerce_price_intent
 
 Urgency = Literal["low", "medium", "high", "emergency"]
 IssueType = Literal["plumbing", "electrical", "ac", "wifi", "lock", "general"]
@@ -268,6 +269,16 @@ class RecommendPropertiesArgs(BaseModel):
     # policy doesn't allow it -- or caps guests below this group -- are left
     # out, and the ones that explicitly allow it rank first.
     hosting_gathering: bool = False
+    # "Cheap" / "budget" / "sasta" (or "premium" / "the best") with NO figure: the guest named a price LEVEL,
+    # not an amount. The code turns it into a tight band from the host's own prices
+    # (app/services/property/price_band.py); the model never invents a figure for it. Ignored when the
+    # guest gave a real amount.
+    price_intent: PriceIntent | None = None
+
+    @field_validator("price_intent", mode="before")
+    @classmethod
+    def _coerce_price_intent(cls, value: object) -> PriceIntent | None:
+        return coerce_price_intent(value)
 
     @field_validator("budget_basis", mode="before")
     @classmethod

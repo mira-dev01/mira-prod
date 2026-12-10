@@ -63,6 +63,7 @@ from app.schemas.tool import (
     SendPhotosArgs,
     SendShortlistArgs,
     SendWhatsappArgs,
+    ToolBusinessError,
     UpdateLeadArgs,
 )
 from app.services import agent_config_service, custom_fields, lead_service, spacez_stay_requests, tool_handlers
@@ -824,6 +825,28 @@ def build_voice_tools(
                 result = ToolOutcome.invalid_arguments(exc)
         await params.result_callback(result)
 
+    async def _tag_warm_followup(db, property_names: list[str]) -> None:
+        """S4: the guest was shown options, went quiet, and accepted the pictures and prices: the lead is a
+        WARM follow-up, not a lost one. Raise-only temperature, and the options they were sent are the
+        follow-up note (so the next call can open with "I had sent you the options"). Best effort: a failure
+        here never touches the call."""
+        try:
+            await tool_handlers.handle_update_lead(
+                db,
+                UpdateLeadArgs(
+                    lead_temperature="warm",
+                    properties_discussed=property_names or None,
+                    next_follow_up="Sent the pictures and prices of the options on WhatsApp; the guest is looking "
+                    "them over and will come back.",
+                ),
+                host_user_id,
+                call_session_id,
+                guest_profile_id=guest_profile_id,
+            )
+        except Exception:
+            await db.rollback()
+            logger.exception("could not tag the lead as a warm follow-up after the shortlist was sent")
+
     @tool()
     async def send_property_list(
         params: FunctionCallParams,
@@ -847,14 +870,22 @@ def build_voice_tools(
             )
             return
         ids = list(property_ids or [])
+        shown_ids = [str(o.get("property_id")) for o in state.recommendations_shown if o.get("property_id")]
+        if state.handoff_offered and ids:
+            # After the "send you the pictures and prices" offer (S4) only what was actually discussed goes out.
+            ids = [i for i in ids if i in shown_ids]
         if not ids:
-            ids = [str(o.get("property_id")) for o in state.recommendations_shown if o.get("property_id")]
+            ids = shown_ids
+        sent = False
         async with AsyncSessionLocal() as db:
             try:
                 args = SendShortlistArgs(property_ids=ids, guest_phone=resolved_phone, guest_name=state.slots.get("guest_name"))
                 result = await tool_handlers.handle_send_shortlist(db, args, call_session_id, host_user_id)
+                sent = isinstance(result, str) and not isinstance(result, ToolBusinessError)
             except ValidationError as exc:
                 result = ToolOutcome.invalid_arguments(exc)
+            if sent and state.handoff_offered:
+                await _tag_warm_followup(db, [o["name"] for o in state.recommendations_shown if o.get("name")])
         await params.result_callback(result)
 
     @tool()
@@ -1198,6 +1229,7 @@ def build_voice_tools(
         larger_than_shown: bool = False,
         more_premium_than_shown: bool = False,
         hosting_gathering: bool = False,
+        price_intent: str | None = None,
     ):
         """Recommend properties from the portfolio matching the guest's needs.
         Do NOT call this again with the SAME criteria once the guest has
@@ -1272,6 +1304,13 @@ def build_voice_tools(
                 The result then contains only properties whose host policy
                 allows that, best fit first -- never decide this yourself.
                 Stays True for the rest of the call once the guest said it.
+            price_intent: "cheap" when the guest asks for a cheap / budget /
+                low-cost / sasta stay WITHOUT giving any figure; "premium"
+                when they ask for the best / luxury / premium WITHOUT a
+                figure. Never set it when they said a rupee amount (use
+                budget_amount), and never invent a figure for it: the tool
+                turns it into a price range from the host's own prices and
+                says what that range is. Leave unset otherwise.
         """
         if await _collect_gate_blocks(
             params,
@@ -1505,6 +1544,7 @@ def build_voice_tools(
                 # Said once, true for the rest of the call (a refinement like
                 # "anything cheaper?" must not drop the party requirement).
                 hosting_gathering=hosting_gathering or bool(state.slots.get("hosting_gathering")),
+                price_intent=price_intent,
             )
             structured_result = await tool_handlers.handle_recommend_properties(
                 db,
@@ -1538,7 +1578,11 @@ def build_voice_tools(
             # Same rule as update_lead's wrapper: a nights-only stay length
             # is only kept while no exact check-in is known.
             state.set_slot("nights", nights)
-        if structured_result.missing_location:
+        if structured_result.suggested_places:
+            # What was heard sounds like a place the host has, but nobody has confirmed it: neither store
+            # the mis-heard word as the area nor mark the area "not served" -- the guest is being asked.
+            state.area_not_served = None
+        elif structured_result.missing_location:
             # Nothing on file there: the area is not "collected", and the state prompt must not
             # ask for it again.
             state.area_not_served = effective_location

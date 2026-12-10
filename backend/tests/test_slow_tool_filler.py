@@ -10,6 +10,7 @@ from pipecat.frames.frames import (
 from pipecat.tests.utils import SleepFrame, run_test
 
 from app.voice.slow_tool_filler import (
+    DEFAULT_FILLER_TEXTS,
     DEFAULT_PRICING_FILLER_TEXTS,
     DEFAULT_SLOW_TOOLS,
     DEFAULT_TOOL_DELAY_OVERRIDES,
@@ -530,39 +531,93 @@ async def test_tool_timeout_is_a_pricing_engine_concern_not_a_filler_concern():
     assert len(speak_frames) == 1  # filler spoke once; the real (fallback) answer still reaches the guest normally
 
 
-@pytest.mark.asyncio
-async def test_hindi_hinglish_filler_is_an_explicitly_reported_gap_not_silently_handled():
-    """Tests 11/12 (brief): language-consistent Hindi/Hinglish fillers and
-    gender-safe Hindi grammar. Per Step 6 of the brief ("if the existing
-    filler infrastructure does not safely support language-specific filler
-    selection: DO NOT invent a large new language system. Report the
-    limitation"), this processor has NO ConversationState/ConversationStyle
-    reference and NO Hindi phrase pool at all -- confirmed structurally,
-    not just by omission, so a Hindi/Hinglish-speaking guest hearing a slow
-    get_pricing/negotiate_rate/recommend_properties call gets an ENGLISH
-    filler line regardless of the conversation's own language, same as
-    before this phase. This test documents that as a known, explicitly
-    reported gap (not a Phase 3 regression -- recommend_properties'
-    pre-existing filler had the identical gap already) rather than
-    asserting incorrect behavior is correct."""
-    filler = SlowToolFillerProcessor(slow_tools={"get_pricing"}, tool_delay_overrides={"get_pricing": 0.05})
-    assert not hasattr(filler, "_conversation_state")
-    assert not hasattr(filler, "_conversation_style")
+def _state_speaking(language: str, script: str):
+    from app.voice.conversation_state import ConversationState
+    from app.voice.conversation_style import ConversationStyle
 
-    down_frames, _ = await run_test(
-        filler,
-        frames_to_send=[
-            _started("get_pricing"),
-            SleepFrame(sleep=0.1),
-        ],
+    state = ConversationState()
+    state.conversation_style = ConversationStyle(
+        language=language,
+        script=script,
+        english_ratio=0.0,
+        politeness="MEDIUM",
+        tone="PREMIUM",
+        hospitality_style="AIRBNB_HOST",
+    )
+    return state
+
+
+async def _spoken_filler(tool: str, state) -> str:
+    filler = SlowToolFillerProcessor(
+        slow_tools={tool}, tool_delay_overrides={tool: 0.05} if tool == "get_pricing" else {}, delay_seconds=0.05,
+        conversation_state=state,
+    )
+    down_frames, _ = await run_test(filler, frames_to_send=[_started(tool), SleepFrame(sleep=0.1)])
+    speak = [f for f in down_frames if isinstance(f, TTSSpeakFrame)]
+    assert len(speak) == 1 and speak[0].append_to_context is False  # fillers never enter the LLM context
+    return speak[0].text
+
+
+@pytest.mark.asyncio
+async def test_a_hinglish_guest_hears_a_roman_script_hinglish_filler():
+    from app.voice.slow_tool_filler import HINGLISH_FILLER_TEXTS, HINGLISH_PRICING_FILLER_TEXTS
+
+    state = _state_speaking("HINGLISH", "ROMAN")
+    assert await _spoken_filler("recommend_properties", state) in HINGLISH_FILLER_TEXTS
+    assert await _spoken_filler("get_pricing", state) in HINGLISH_PRICING_FILLER_TEXTS
+
+
+@pytest.mark.asyncio
+async def test_a_hindi_guest_hears_a_devanagari_filler_and_roman_hindi_gets_hinglish():
+    from app.voice.slow_tool_filler import HINDI_FILLER_TEXTS, HINDI_PRICING_FILLER_TEXTS, HINGLISH_FILLER_TEXTS
+
+    devanagari = _state_speaking("HINDI", "DEVANAGARI")
+    assert await _spoken_filler("recommend_properties", devanagari) in HINDI_FILLER_TEXTS
+    assert await _spoken_filler("negotiate_rate", devanagari) in HINDI_PRICING_FILLER_TEXTS
+    assert await _spoken_filler("recommend_properties", _state_speaking("HINDI", "ROMAN")) in HINGLISH_FILLER_TEXTS
+
+
+@pytest.mark.asyncio
+async def test_english_or_no_style_yet_keeps_the_english_pools_exactly_as_before():
+    from app.voice.conversation_state import ConversationState
+
+    assert await _spoken_filler("recommend_properties", None) in DEFAULT_FILLER_TEXTS
+    assert await _spoken_filler("recommend_properties", ConversationState()) in DEFAULT_FILLER_TEXTS
+    assert await _spoken_filler("get_pricing", _state_speaking("ENGLISH", "ROMAN")) in DEFAULT_PRICING_FILLER_TEXTS
+
+
+def test_language_pools_never_use_a_gendered_first_person_form():
+    """The reason fillers were English-only: a first-person verb is wrong for one of the two voices. The pools
+    use the inclusive 'hum' form or an imperative, which are right for either."""
+    import re
+
+    from app.voice.slow_tool_filler import (
+        HINDI_FILLER_TEXTS,
+        HINDI_PRICING_FILLER_TEXTS,
+        HINGLISH_FILLER_TEXTS,
+        HINGLISH_PRICING_FILLER_TEXTS,
     )
 
-    speak_frames = [f for f in down_frames if isinstance(f, TTSSpeakFrame)]
-    assert len(speak_frames) == 1
-    # English-only pool, regardless of what language the guest was
-    # actually speaking -- the gap this test documents.
-    assert speak_frames[0].text in DEFAULT_PRICING_FILLER_TEXTS
-    assert all(ord(c) < 128 for c in speak_frames[0].text)  # ASCII-only, confirms no Hindi/Devanagari text
+    gendered = re.compile(
+        r"\b(rah(i|a)|sak(ti|ta)|kar(ti|ta)|dekh(ti|ta)|bol(ti|ta))\s+hoon\b|रही हूँ|रहा हूँ|सकती|सकता|करती हूँ|करता हूँ|देखती हूँ|देखता हूँ",
+        re.IGNORECASE,
+    )
+    for pool in (HINDI_FILLER_TEXTS, HINDI_PRICING_FILLER_TEXTS, HINGLISH_FILLER_TEXTS, HINGLISH_PRICING_FILLER_TEXTS):
+        assert len(pool) >= 3
+        for line in pool:
+            assert not gendered.search(line), line
+
+
+@pytest.mark.asyncio
+async def test_language_fillers_still_rotate_and_never_repeat_back_to_back():
+    state = _state_speaking("HINGLISH", "ROMAN")
+    filler = SlowToolFillerProcessor(slow_tools={"recommend_properties"}, delay_seconds=0.05, conversation_state=state)
+    frames = []
+    for index in range(4):
+        frames += [_started("recommend_properties", f"call-{index}"), SleepFrame(sleep=0.1), _result(f"call-{index}")]
+    down_frames, _ = await run_test(filler, frames_to_send=frames)
+    spoken = [f.text for f in down_frames if isinstance(f, TTSSpeakFrame)]
+    assert len(spoken) == 4 and all(a != b for a, b in zip(spoken, spoken[1:]))
 
 
 # ---------------------------------------------------------------------------

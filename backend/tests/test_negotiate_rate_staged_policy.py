@@ -18,6 +18,7 @@ from app.models.negotiation_rule import NegotiationRule
 from app.models.property import Property
 from app.services.pricing_engine import negotiate_rate
 from app.voice.conversation_state import NegotiationEvent
+from tests.stay_helpers import add_past_stays
 
 
 def _next_weekday(start: date, weekday: int) -> date:
@@ -319,9 +320,10 @@ async def test_n_repeat_guest_bypasses_staged_guest_requests_ladder(test_propert
         )
     )
     db_session.add(NegotiationRule(host_id=test_user.id, rule_type="discount_repeat_guest", discount_percent=11, status="approved"))
-    guest = GuestProfile(host_id=test_user.id, phone="+919990001111", total_stays=3)
+    guest = GuestProfile(host_id=test_user.id, phone="+919990001111", call_count=3)
     db_session.add(guest)
     await db_session.commit()
+    await add_past_stays(db_session, test_user.id, guest.phone, 3)
     await db_session.refresh(guest)
 
     check_in, check_out = _dates()

@@ -1,0 +1,19 @@
+# R13 / scenario 27. 'Bangalore' heard as 'Bangle': ask which city, never 'no properties in Bangle'.
+name: misheard_city_is_asked_not_denied
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "I want a stay in Bangle for two people."
+    expect:
+      - event: function_call
+        calls:
+          - name: recommend_properties
+      - event: llm_response
+        eval: >-
+          Asks whether the guest means Bengaluru (for example "Did you mean Bengaluru?"). It does NOT say the
+          host has no property in Bangle, does not name any city other than Bengaluru or Goa, and does not
+          recommend a property before the guest answers.

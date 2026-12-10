@@ -26,7 +26,7 @@ from app.models.negotiation_rule import NegotiationRule
 from app.models.pricing_rule import PricingRule
 from app.models.property import Property
 from app.models.user import User
-from app.services import negotiation_policy
+from app.services import guest_booking_service, negotiation_policy
 from app.utils import background
 
 if TYPE_CHECKING:
@@ -784,23 +784,26 @@ async def _get_host_negotiation_policy(db: AsyncSession, host_id: uuid.UUID | No
 
 
 async def _is_repeat_guest_for_host(db: AsyncSession, guest_profile_id: uuid.UUID | None) -> bool | None:
-    """Real Guest Memory check (memory-architecture-plan.md section 1):
-    GuestProfile is now host-scoped (phone, host_id), so total_stays >= 2
-    genuinely means this guest has completed at least one prior call with
-    THIS host, not just "the guest claims to be a repeat visitor." Returns
-    None (not False) when no signal is available at all, so the caller can
-    fall back to the LLM-supplied guest_loyalty instead of assuming "new."
+    """Real Guest Memory check (memory-architecture-plan.md section 1): a repeat guest is one who has COMPLETED
+    at least REPEAT_GUEST_MIN_COMPLETED_STAYS stays with THIS host -- bookings whose check-out has passed
+    (guest_booking_service.completed_stays), matched on the guest's phone and scoped to the host. Phone calls
+    are not stays: a guest who rang twice but never booked is not a repeat guest. Returns None (not False) when
+    no signal is available at all, so the caller can fall back to the LLM-supplied guest_loyalty instead of
+    assuming "new."
     """
     if guest_profile_id is None:
         return None
     try:
         guest = await db.get(GuestProfile, guest_profile_id)
+        if guest is None:
+            return None
+        if guest.host_id is None:
+            return None
+        stays = await guest_booking_service.completed_stays(db, guest.host_id, guest.phone)
     except Exception:
         logger.exception("Guest memory lookup failed for guest_profile_id=%s -- falling back to guest_loyalty", guest_profile_id)
         return None
-    if guest is None:
-        return None
-    return (guest.total_stays or 0) >= 2
+    return stays.count >= guest_booking_service.REPEAT_GUEST_MIN_COMPLETED_STAYS
 
 
 async def negotiate_rate(
@@ -892,7 +895,7 @@ async def negotiate_rate(
         )
 
     # trigger_type="repeat_guest_same_host": prefer the real Guest Memory
-    # signal (GuestProfile.total_stays, host-scoped) when a guest profile is
+    # signal (completed stays, host-scoped) when a guest profile is
     # resolvable; fall back to the LLM-supplied guest_loyalty argument
     # ("returning"/"frequent") only when it isn't -- e.g. a caller_number
     # that never resolved to a profile. Never silently treat "no signal" as

@@ -1,5 +1,7 @@
 # Mira Memory Architecture — Implementation Plan
 
+> **Historical log (2026-12-09 note):** every `GuestProfile.total_stays` reference below is the *call* counter, which never counted stays. It is superseded by `call_count`, and "repeat guest" now means 2+ *completed stays* (`guest_booking_service.completed_stays`). See `docs/conversational-building.md` (C1).
+
 Five memory layers, broken into shippable subtasks. Grounded in the current
 schema/code (file:line refs throughout) — nothing here duplicates what
 already exists.

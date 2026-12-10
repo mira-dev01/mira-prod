@@ -1,0 +1,10 @@
+# Prompt budget baseline -- 2026-12-09, before any conversational-building change
+# tokens = chars/4 estimate (tiktoken not installed); ceilings in scripts/prompt_budget.json = baseline + ~10%
+block                       tokens  ceiling
+GOLDEN_RULES                 14037  15500
+LEAD_AGENT_INSTRUCTIONS      17300  19000
+GUEST_SUPPORT_INSTRUCTIONS   14759  16300
+guest_support_total          15416  17000
+lead_total_3_properties      18148  20000
+lead_total_15_properties     18461  20300
+guest_memory_block              72  200

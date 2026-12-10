@@ -166,6 +166,11 @@ GUEST_SPEAKING_STALE_SECONDS = 15.0
 # doesn't repeat themselves verbatim (see GOLDEN_RULES's own "never repeat a
 # sentence" rule, same underlying reasoning applied here).
 DEFAULT_PROMPT_TEXTS = ["Hello?", "Hello, are you there?"]
+# The same two nudges for a guest who has been speaking Hinglish or Hindi (docs/conversational-building.md,
+# F7). Both address the guest ("aap ... hain", "आप ... हैं") and use no first-person verb, so they are correct
+# for either voice gender. Used only while the constructor still has the default English pool.
+HINGLISH_PROMPT_TEXTS = ["Hello? Aap wahan hain?", "Hello, kya aap sun rahe hain?"]
+HINDI_PROMPT_TEXTS = ["हैलो? क्या आप वहाँ हैं?", "हैलो, क्या आप सुन रहे हैं?"]
 DEFAULT_GOODBYE_TEXT = "I'll go ahead and end the call here. Feel free to call back anytime -- have a great day!"
 
 # ---------------------------------------------------------------------------
@@ -213,6 +218,7 @@ class SilenceWatchdogProcessor(FrameProcessor):
         self._timeout_seconds = timeout_seconds
         self._max_prompts = max_prompts
         self._prompt_texts = prompt_texts
+        self._uses_default_prompts = prompt_texts is DEFAULT_PROMPT_TEXTS
         self._goodbye_text = goodbye_text
         self._conversation_state = conversation_state
 
@@ -346,6 +352,16 @@ class SilenceWatchdogProcessor(FrameProcessor):
         self._end_requested = False
         if self._conversation_state is not None:
             self._conversation_state.mark_reopened()
+
+    def _nudge_texts(self) -> list[str]:
+        """The nudge lines in the language the guest has been speaking (the hysteresis-smoothed style, so one
+        stray word does not flip it); English, as always, when there is no style yet or a custom pool was given."""
+        style = getattr(self._conversation_state, "conversation_style", None)
+        if not self._uses_default_prompts or style is None or style.language == "ENGLISH":
+            return self._prompt_texts
+        if style.language == "HINDI" and style.script == "DEVANAGARI":
+            return HINDI_PROMPT_TEXTS
+        return HINGLISH_PROMPT_TEXTS
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -660,11 +676,12 @@ class SilenceWatchdogProcessor(FrameProcessor):
         # index by which nudge this is (1st -> "Hello?", 2nd -> "Hello, are
         # you there?"); clamp to the last entry if max_prompts ever exceeds
         # how many distinct lines are configured.
-        prompt_index = min(self._prompts_sent, len(self._prompt_texts)) - 1
+        prompt_texts = self._nudge_texts()
+        prompt_index = min(self._prompts_sent, len(prompt_texts)) - 1
         # append_to_context=True -- see the goodbye TTSSpeakFrame earlier in
         # this same method for why, and the documented consecutive-
         # assistant-role / Anthropic-alternation risk this accepts.
-        await self.push_frame(TTSSpeakFrame(self._prompt_texts[prompt_index], append_to_context=True))
+        await self.push_frame(TTSSpeakFrame(prompt_texts[prompt_index], append_to_context=True))
         # Restart the clock directly rather than waiting for TTS to actually
         # speak the nudge and transport to report BotStoppedSpeakingFrame --
         # that round trip works too (this frame will still arrive and no-op

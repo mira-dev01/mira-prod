@@ -45,3 +45,20 @@ def skeleton(text: str | None) -> str:
     s = s.translate(_LETTER_MAP)
     s = s[0] + _VOWELS.sub("", s[1:])
     return _REPEATS.sub(r"\1", s)[:40]
+
+
+def sound_key(text: str | None) -> str:
+    """How a name SOUNDS, for matching what speech-to-text heard against a place the host has
+    ("Bangle" for "Bangalore", "Jaypur" for "Jaipur", "Gua" for "Goa"). Spaces are dropped, the same
+    aspirate/letter folds as skeleton() apply, then every vowel (y included) becomes one 'a' and runs
+    collapse, so only the consonant frame and where the vowels fall are compared. Coarser than the
+    spelling, finer than skeleton(): it keeps vowel positions, so "Goa" and "Gaya" still differ from
+    "Gurgaon". Never used alone to pick a place: the caller asks the guest to confirm it."""
+    s = normalize(text).replace(" ", "")
+    if not s:
+        return ""
+    for src, dst in _ASPIRATES:
+        s = s.replace(src, dst)
+    s = s.translate(_LETTER_MAP)
+    s = re.sub(r"[aeiouy]", "a", s)
+    return _REPEATS.sub(r"\1", s)[:40]

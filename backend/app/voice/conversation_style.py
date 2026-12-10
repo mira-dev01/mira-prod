@@ -482,5 +482,7 @@ class ConversationStyleProcessor(FrameProcessor):
             # to conversation_state) rather than adding a new dedicated
             # pipeline stage just to increment one counter.
             self._conversation_state.advance_turn()
+            if frame.text != INAUDIBLE_MARKER:
+                self._conversation_state.note_guest_turn(frame.text)
 
         await self.push_frame(frame, direction)

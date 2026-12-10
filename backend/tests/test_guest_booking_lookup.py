@@ -58,7 +58,7 @@ async def _other_host(db) -> User:
 
 
 async def test_phone_lookup_matches_profile_phone_in_any_format_including_past_stays(test_user, db_session):
-    profile = GuestProfile(phone="+91 98765-43210", host_id=test_user.id, name="Priya", total_stays=2)
+    profile = GuestProfile(phone="+91 98765-43210", host_id=test_user.id, name="Priya", call_count=2)
     db_session.add(profile)
     await db_session.commit()
     await _booked_lead(db_session, test_user.id, profile=profile, start_offset=-20)

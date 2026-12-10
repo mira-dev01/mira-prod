@@ -16,8 +16,11 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.lead import Lead
 from app.models.guest_profile import GuestProfile
+from app.services import guest_facts
+from app.utils.dates import today_ist
 
 # Caps conversation_summaries so a very long-tenured repeat guest's profile
 # doesn't grow unbounded -- only the most recent calls matter for informing
@@ -88,7 +91,10 @@ async def update_guest_memory_from_call(
     if lead.guest_name:
         guest.name = lead.guest_name
 
-    guest.total_stays = (guest.total_stays or 0) + 1
+    if settings.relationship_warmth_enabled:
+        guest.facts = guest_facts.merge_facts(guest.facts, guest_facts.extract_facts(lead, today_ist()), today_ist())
+    guest.call_count = (guest.call_count or 0) + 1
+    guest.total_stays = guest.call_count  # deprecated mirror of call_count, see GuestProfile.total_stays
     guest.last_call_at = lead.updated_at
     set_last_property(guest, property_id)
 

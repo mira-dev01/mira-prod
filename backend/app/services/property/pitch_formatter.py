@@ -17,6 +17,7 @@ from typing import Literal
 
 from app.services.property.budget import BudgetConstraint
 from app.services.property.card import PropertyCard
+from app.services.property.price_band import PriceBand
 
 _NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
 
@@ -92,6 +93,17 @@ class RecommendationResult:
     # when the search resolved it to one of the host's localities (location_match). It is what the
     # preferred_location slot stores, so the area lock compares like with like.
     resolved_location: str = ""
+    # The guest's words matched none of the host's places, but sound like one or two of them ("Bangle" for
+    # Bengaluru). The reply ASKS which they meant -- it never says "we have nothing in <what was heard>"
+    # and never names a place the host does not have. outcome is "confident" (one place) or "ambiguous".
+    # The tight price band the spoken options sit in (price_band.choose_in_band), or None when no band applied.
+    price_band: PriceBand | None = None
+    # How much dearer the teaser (`upsell`, when no budget was stated) is than the dearest spoken option.
+    teaser_delta: float = 0.0
+    party_size: int | None = None
+    suggested_places: list[str] = field(default_factory=list)
+    suggestion_outcome: str = ""
+    missing_location_heard: str = ""
 
 
 def recommendation_failed_result() -> RecommendationResult:
@@ -350,6 +362,19 @@ def _format_upsell_line(card: PropertyCard, reason: str, budget: BudgetConstrain
     )
 
 
+def _format_teaser_line(card: PropertyCard, reason: str, delta: float) -> str:
+    """The one-tier-up teaser for a guest who named a price level or a figure with no budget ceiling to
+    compare against: its real price, how much more than the options above, and the one real reason."""
+    more = f", about {_rupees(delta)} a night more than the options above" if delta > 0 else ""
+    return (
+        "STEEPER OPTION (one tier up -- after the options above and before your one closing question, say in ONE "
+        "short sentence that if they can stretch a little you have another; give its price and why it is worth it; "
+        "never present it as within their range):\n"
+        f"{card.spoken_name} in {card.city or 'unlisted city'} -- {reason} -- for ₹{card.nightly_rate:,.0f} a "
+        f"night{_stay_price_clause(card)}, sleeps {card.max_guests}{more}. (property_id: {card.property_id})"
+    )
+
+
 def _offer_line(result: RecommendationResult) -> str:
     """Host-configured automatic length-of-stay offers on the recommended
     options are a real selling point -- per product direction, pitch them
@@ -382,6 +407,46 @@ def _missing_location_text(location: str, areas: list[str]) -> str:
     )
 
 
+_BAND_WHY = {
+    "derived_cheap": "the guest asked for a cheap stay with no figure, so this is the lowest the host has here",
+    "derived_premium": "the guest asked for the best, so this is the top of what the host has here",
+    "stated_ceiling": "the options nearest the guest's figure",
+    "stated_around": "the options around the guest's figure",
+}
+
+
+def _band_line(result: RecommendationResult) -> str:
+    band = result.price_band
+    if band is None or not result.options:
+        return ""
+    unit = "for the whole stay" if result.budget is not None and result.budget.basis == "total_stay" else "per night"
+    span = _rupees(band.floor) if band.floor == band.ceil else f"{_rupees(band.floor)} to {_rupees(band.ceil)}"
+    per_person = ""
+    if result.party_size and result.party_size > 1 and unit == "per night":
+        a, b = band.floor / result.party_size, band.ceil / result.party_size
+        each = _rupees(a) if round(a) == round(b) else f"{_rupees(a)} to {_rupees(b)}"
+        per_person = f" For {result.party_size} guests that is about {each} each a night."
+    return (
+        f"\nPRICE BAND: every option above sits between {span} {unit} ({_BAND_WHY[band.source]}).{per_person} "
+        "Say these figures only; do not name a cheaper or dearer option from this search, and never make up a "
+        "range. Shape of the reply: the option or two above, then ONE short sentence about the tier-up option "
+        "only if one is listed below, then exactly ONE question."
+    )
+
+
+def _did_you_mean_text(heard: str, places: list[str], outcome: str) -> str:
+    if outcome == "confident" and len(places) == 1:
+        ask = f'Ask once, in one short question: "Did you mean {places[0]}?"'
+    else:
+        ask = f'Ask once, in one short question, which they meant: {_join_natural(places)}.'
+    return (
+        f'No property was found for "{heard}", but it sounds like a place the host does have. {ask} '
+        "Do NOT say we have nothing there, do not name any other place, and do not search again or recommend "
+        "anything until they answer. If they say it was a different place, say we may not cover it and offer to "
+        "connect them with the host."
+    )
+
+
 def render_recommendation_text(result: RecommendationResult) -> str:
     if result.failed:
         return RECOMMENDATION_FAILED_TEXT
@@ -392,7 +457,9 @@ def render_recommendation_text(result: RecommendationResult) -> str:
     near_lines = (
         [_format_near_budget_line(card, budget) for card in result.near_budget] if budget is not None else []
     )
-    if budget is not None and result.upsell is not None:
+    if result.upsell is not None and result.price_band is not None and result.teaser_delta:
+        near_lines.append(_format_teaser_line(result.upsell, result.upsell_reason, result.teaser_delta))
+    elif budget is not None and result.upsell is not None:
         near_lines.append(_format_upsell_line(result.upsell, result.upsell_reason, budget))
     if result.gathering_blocked and not result.options:
         return (
@@ -400,6 +467,8 @@ def render_recommendation_text(result: RecommendationResult) -> str:
             "plainly; do not suggest any property for the party. Offer to connect them with the host, or to look "
             "at a plain stay without the party."
         )
+    if result.not_found and result.suggested_places:
+        return _did_you_mean_text(result.missing_location_heard, result.suggested_places, result.suggestion_outcome)
     if result.not_found and result.missing_location:
         return _missing_location_text(result.missing_location, result.available_areas)
     if result.not_found:
@@ -451,7 +520,7 @@ def render_recommendation_text(result: RecommendationResult) -> str:
     text = intro + "\n" + "\n".join(lines) + result.combo_note
     if near_lines:
         text += "\n" + "\n".join(near_lines)
-    text += budget_line + _offer_line(result)
+    text += budget_line + _band_line(result) + _offer_line(result)
     # Availability-first recommendations, Implementation 3: at least one full
     # match exists AND at least one partial one -- append the partial facts
     # after the main pitch rather than dropping them, so the agent still has

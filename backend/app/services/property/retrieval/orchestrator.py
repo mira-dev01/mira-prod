@@ -18,6 +18,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.policy import Policy
 from app.models.property import Property
 from app.schemas.tool import RecommendPropertiesArgs
@@ -25,8 +26,9 @@ from app.services import calendar_service, policy_stance, pricing_engine
 from app.services.geo import search as geo_search
 from app.services.geo.text import normalize
 from app.services.pricing_engine import StayPrice
-from app.services.amenity_taxonomy import canonicalize_amenities
+from app.services.amenity_taxonomy import canonicalize_amenities, canonicalize_amenity, rank_amenities_for_pitch
 from app.services.property.budget import UPSELL_MAX_OVER_BUDGET, BudgetConstraint
+from app.services.property.price_band import BandSource, PriceBand, choose_in_band
 from app.services.property.pitch_formatter import RecommendationResult
 from app.services.property.retrieval import context_builder, filter_builder, location_match, ranking, semantic_search, sql_search
 
@@ -36,6 +38,8 @@ _MIN_RESULTS_BEFORE_SEMANTIC_ENRICHMENT = 3
 _MAX_OPTIONS_SHOWN = 3
 # The combo path ("book two units together") shows up to 4 smaller units.
 _MAX_COMBO_UNITS_SHOWN = 4
+# A price band (R10/R11) speaks at most this many options together, then one teaser, then one question.
+_MAX_BANDED_OPTIONS = 2
 # Candidates priced for budget eligibility. Stage 1 narrows on non-price
 # constraints only, so this bounds pricing work for very large portfolios
 # (evaluate_stay_prices is 2 DB queries + cached-rate lookups, no live API
@@ -123,7 +127,10 @@ async def recommend_properties(
         args,
         amenity_weights,
         # A party/event filter drops candidates after the query, so look at more than the cheapest few.
-        candidate_pool=_BUDGET_CANDIDATE_POOL if (budget_active or args.hosting_gathering or geo_ranked) else None,
+        # A price intent ("cheap", "premium") needs the whole portfolio to find where the band sits.
+        candidate_pool=(
+            _BUDGET_CANDIDATE_POOL if (budget_active or args.price_intent or args.hosting_gathering or geo_ranked) else None
+        ),
     )
 
     partially_available: list[tuple[Property, list[tuple[date, date]]]] = []
@@ -194,7 +201,8 @@ async def recommend_properties(
     merged = ranking.merge_and_rank(sql_results, semantic_results)
     if geo_ranked:
         # Nearest first (stable: price order is kept within a neighbourhood).
-        merged = sorted(merged, key=lambda p: _geo_order(p, geo, city_named))
+        named_locality_key = resolved.locality_key if resolved is not None and resolved.is_locality else None
+        merged = sorted(merged, key=lambda p: _geo_order(p, geo, city_named, named_locality_key))
     candidate_count = len(merged)
 
     # The host's own party/event policy, per property (see policy_stance).
@@ -209,7 +217,7 @@ async def recommend_properties(
     # the stay length is known so the host's automatic length-of-stay
     # offers can be pitched. No live API calls -- see evaluate_stay_prices.
     stay_prices: dict[uuid.UUID, StayPrice] = {}
-    if merged and (budget_active or args.nights or (stay_check_in and stay_check_out)):
+    if merged and (budget_active or args.price_intent or args.nights or (stay_check_in and stay_check_out)):
         stay_prices = await pricing_engine.evaluate_stay_prices(
             db,
             merged,
@@ -226,6 +234,7 @@ async def recommend_properties(
     # alternatives (never for a derived "something cheaper" ceiling the
     # guest never stated); anything further over, or with no usable price,
     # is dropped. Filtering preserves the ranked order.
+    all_priced = list(merged)
     near_budget: list[Property] = []
     over_budget: list[Property] = []
     if budget_active:
@@ -254,10 +263,21 @@ async def recommend_properties(
     # non-premium option happens to fall in the same price band). Same
     # "skip diversification, this order already means something" reasoning
     # as the combo_note branch below.
+    banded: list[Property] | None = None
+    price_band: PriceBand | None = None
+    band_plan = _band_plan(args, budget, combo_note)
+    if band_plan is not None and merged:
+        banded, price_band = _select_in_band(
+            merged, stay_prices, budget, band_plan, resolved, city_named if geo_ranked else None, geo_ranked
+        )
     boost_ordering_active = bool(
         args.more_premium_than_shown or args.required_amenities or args.hosting_gathering or geo_ranked
     )
-    if combo_note:
+    if banded is not None and price_band is not None:
+        # The options already sit in one tight price band, in the order that means something (nearest the
+        # guest's figure, or cheapest / priciest first): no price-band rotation on top of it.
+        properties_to_show = banded
+    elif combo_note:
         # sql_search deliberately over-fetches to 4 on this path (no single
         # property sleeps the full group, so all 4 smaller units are worth
         # showing for combining) -- capping to 3 here would silently drop
@@ -286,11 +306,24 @@ async def recommend_properties(
     # Near-budget alternatives only fill otherwise-empty slots -- they never
     # displace a real within-budget match.
     near_budget_to_show = near_budget[: max(0, _MAX_OPTIONS_SHOWN - len(properties_to_show))]
+    if price_band is not None and properties_to_show:
+        # The matches sit in one tight band on purpose; a slot the band left empty is NOT filled with a
+        # "just over budget" alternative, which would put a far-off price back next to them.
+        near_budget_to_show = []
     upsell, upsell_reason = None, ""
     if budget_active and not args.cheaper_than_shown and not combo_note:
         shown_ids = {p.id for p in properties_to_show} | {p.id for p in near_budget_to_show}
         upsell, upsell_reason = _pick_upsell(
             [p for p in over_budget if p.id not in shown_ids], properties_to_show, args, budget, stay_prices
+        )
+    teaser_delta = 0.0
+    if price_band is not None and upsell is None and properties_to_show:
+        shown_ids = {p.id for p in properties_to_show}
+        upsell, upsell_reason, teaser_delta = _pick_teaser(
+            [p for p in all_priced if p.id not in shown_ids],
+            properties_to_show,
+            price_band,
+            _band_price_of(stay_prices, budget),
         )
     _log_decision(
         args,
@@ -304,6 +337,7 @@ async def recommend_properties(
         near_budget_count=len(near_budget_to_show),
         offer_count=sum(1 for p in properties_to_show if p.id in stay_prices and stay_prices[p.id].offer_percent),
         upsell_count=1 if upsell is not None else 0,
+        band=price_band,
     )
     result = context_builder.build_recommendation_result(
         properties_to_show,
@@ -319,6 +353,9 @@ async def recommend_properties(
         location_notes=_location_notes(geo, properties_to_show, resolved),
     )
     result.gathering_blocked = gathering_blocked
+    result.price_band = price_band if properties_to_show else None
+    result.teaser_delta = teaser_delta if upsell is not None else 0.0
+    result.party_size = args.num_guests
     if resolved is not None and resolved.is_locality:
         result.resolved_location = resolved.locality or ""
     if result.not_found and args.preferred_location:
@@ -326,8 +363,37 @@ async def recommend_properties(
         # budget, the group size or an amenity, in an area the host does have, must not say the area is
         # missing (it would also stop the agent asking about it again).
         if not await _area_has_properties(db, args, host_user_id, geo, resolved):
-            await _describe_missing_location(db, result, args, geo, host_user_id)
+            if not await _suggest_places(db, result, args, host_user_id, resolved):
+                await _describe_missing_location(db, result, args, geo, host_user_id)
     return result
+
+
+async def _suggest_places(
+    db: AsyncSession,
+    result: RecommendationResult,
+    args: RecommendPropertiesArgs,
+    host_user_id: uuid.UUID,
+    resolved: "location_match.LocationMatch | None",
+) -> bool:
+    """The guest's words matched nothing, but they may sound like one of the host's own cities or areas
+    ("Bangle"). True when the result now ASKS which place they meant (location_match.suggest); False means
+    nothing is close enough and the caller describes the area as not on file. Fails open to False."""
+    if not settings.sales_conversation_enabled or (resolved is not None and resolved.via != "none"):
+        return False
+    try:
+        places = await location_match.load_host_places(db, host_user_id)
+        found = location_match.suggest(args.preferred_location, places.localities, places.cities)
+    except Exception:
+        await db.rollback()
+        logger.exception("could not look for a place that sounds like the guest's words; describing the area as missing")
+        return False
+    if found.outcome == "none" or not found.candidates:
+        return False
+    result.suggested_places = list(found.candidates)
+    result.suggestion_outcome = found.outcome
+    result.missing_location_heard = args.preferred_location or ""
+    logger.info("recommend_properties place suggestion: outcome=%s candidates=%d", found.outcome, len(found.candidates))
+    return True
 
 
 async def _area_has_properties(
@@ -387,9 +453,15 @@ async def _resolve_location(
         return None
 
 
-def _geo_order(p: Property, geo: "geo_search.GeoMatch", city_named: str | None) -> int:
+def _geo_order(
+    p: Property, geo: "geo_search.GeoMatch", city_named: str | None, locality_key: str | None = None
+) -> int:
     """Sort key: nearest first, in 10 km steps. When the guest named a CITY, everything in that city comes first
-    (distance from a city's centre says nothing about which of its properties to show), then the rest by distance."""
+    (distance from a city's centre says nothing about which of its properties to show), then the rest by distance.
+    When they named one of the host's AREAS, the properties in that area come before every nearby one: a stay 3 km
+    away is "nearby", however it is priced (S2)."""
+    if locality_key and p.locality_key == locality_key:
+        return -1
     if city_named and location_match.same_city(p.city, city_named):
         return 0
     bucket = round(geo.distances_km.get(p.id, 1e6) / _GEO_DISTANCE_BUCKET_KM)
@@ -571,6 +643,113 @@ def _pick_upsell(
     return (best[1], best[2]) if best else (None, "")
 
 
+def _band_plan(
+    args: RecommendPropertiesArgs, budget: BudgetConstraint | None, combo_note: str
+) -> tuple[BandSource, float | None] | None:
+    """Which tight price band applies to this search, and the figure it is built around -- or None when the
+    request already says exactly what it wants and a band would only get in the way.
+
+    A band is for a guest who named a price LEVEL ("cheap", "premium") or one FIGURE ("15,000", "around 3k").
+    Not for an explicit range, a relative "something cheaper / more premium / larger", a request led by
+    amenities or a party (their order already means something), or a combo of small units."""
+    if not settings.sales_conversation_enabled:
+        return None
+    if combo_note or args.cheaper_than_shown or args.more_premium_than_shown or args.larger_than_shown:
+        return None
+    if args.required_amenities or args.hosting_gathering:
+        return None
+    if budget is not None:
+        if not budget.is_applicable or budget.is_range:
+            return None
+        return ("stated_around", budget.amount) if budget.approximate else ("stated_ceiling", budget.amount)
+    if args.price_intent == "cheap":
+        return "derived_cheap", None
+    if args.price_intent == "premium":
+        return "derived_premium", None
+    return None
+
+
+def _band_price_of(stay_prices: dict[uuid.UUID, StayPrice], budget: BudgetConstraint | None):
+    """The price a band is judged on: the stay total for a total-stay budget, otherwise the nightly rate
+    (the applicable price -- offers and cached live rates included, never the stored base price alone)."""
+    by_total = budget is not None and budget.basis == "total_stay"
+
+    def price_of(p: Property) -> float:
+        sp = stay_prices.get(p.id)
+        if sp is None:
+            return 0.0
+        return float(sp.total if by_total and sp.total is not None else sp.per_night)
+
+    return price_of
+
+
+def _select_in_band(
+    merged: list[Property],
+    stay_prices: dict[uuid.UUID, StayPrice],
+    budget: BudgetConstraint | None,
+    plan: tuple[BandSource, float | None],
+    resolved: "location_match.LocationMatch | None",
+    city_named: str | None,
+    geo_ranked: bool,
+) -> tuple[list[Property] | None, PriceBand | None]:
+    """The (at most three) options to speak together, all inside one price band, and that band.
+
+    When the guest named one of the host's areas or a city (S2), the options IN it lead and a nearby one
+    only follows to fill a slot -- and only if it sits inside the same band, so a stay from the next area
+    over never drags the spoken prices apart. Nothing priced = no band (the caller keeps its own order)."""
+    source, target = plan
+    price_of = _band_price_of(stay_prices, budget)
+
+    # The band comes from EVERY eligible candidate, so a 15,800 stay inside the named area can never anchor a
+    # "cheap" search while a 2,100 one sits 3 km away. Inside the band, the guest's own area comes first.
+    inside, band = choose_in_band(merged, price_of, source, target, limit=len(merged))
+    if band is None:
+        return None, None
+    in_area_ids: set[uuid.UUID] = set()
+    if geo_ranked and resolved is not None:
+        if resolved.is_locality:
+            in_area_ids = {p.id for p in merged if p.locality_key == resolved.locality_key}
+        elif city_named:
+            in_area_ids = {p.id for p in merged if location_match.same_city(p.city, city_named)}
+    if in_area_ids:
+        inside = [p for p in inside if p.id in in_area_ids] + [p for p in inside if p.id not in in_area_ids]
+    return inside[:_MAX_BANDED_OPTIONS], band
+
+
+def _pick_teaser(
+    candidates: list[Property],
+    shown: list[Property],
+    band: PriceBand,
+    price_of,
+) -> tuple[Property | None, str, float]:
+    """The ONE option a tier above the spoken band to tease ("if you can stretch to about 4, B adds a pool").
+
+    Only a real step up counts: the cheapest property priced above the band's top (and no more than
+    UPSELL_MAX_OVER_BUDGET times it) that has an amenity none of the shown options list, or that the host
+    flags premium. Nothing real one tier up means no teaser -- never an invented amenity, view or discount.
+    Returns (property, reason, price difference over the dearest spoken option)."""
+    shown_amenities = {canonicalize_amenity(a) for p in shown for a in (p.amenities or [])}
+    top_shown = max((price_of(p) for p in shown), default=band.ceil)
+    best: tuple[float, Property, str] | None = None
+    for p in candidates:
+        price = price_of(p)
+        if price <= band.ceil or price > band.ceil * UPSELL_MAX_OVER_BUDGET:
+            continue
+        extras = [a for a in rank_amenities_for_pitch(p.amenities or [], limit=8)
+                  if canonicalize_amenity(a) not in shown_amenities][:2]
+        if extras:
+            reason = "it adds " + " and ".join(extras)
+        elif p.is_premium and not any(s.is_premium for s in shown):
+            reason = "it is one of the host's premium properties"
+        else:
+            continue
+        if best is None or price < best[0]:
+            best = (price, p, reason)
+    if best is None:
+        return None, "", 0.0
+    return best[1], best[2], round(best[0] - top_shown, 2)
+
+
 def _log_decision(
     args: RecommendPropertiesArgs,
     budget: BudgetConstraint | None,
@@ -584,6 +763,7 @@ def _log_decision(
     near_budget_count: int = 0,
     offer_count: int = 0,
     upsell_count: int = 0,
+    band: PriceBand | None = None,
 ) -> None:
     """One line per recommendation decision, so a live call's "why did/
     didn't it offer X" is answerable from logs alone. Search criteria and
@@ -593,7 +773,8 @@ def _log_decision(
         "budget_basis=%s basis_assumed=%s "
         "budget_currency=%s nights=%s max_nightly_rate=%s max_total_rate=%s budget_clarification=%s location=%s "
         "num_guests=%s amenities=%s candidate_count=%d pricing_evaluated_count=%d estimate_count=%d "
-        "eligible_count=%s matched_count=%d near_budget_count=%d offer_count=%d upsell_count=%d",
+        "eligible_count=%s matched_count=%d near_budget_count=%d offer_count=%d upsell_count=%d "
+        "reco.band=%s reco.band_source=%s reco.band_in_band=%s",
         call_session_id,
         budget.amount if budget else None,
         budget.min_amount if budget else None,
@@ -616,4 +797,7 @@ def _log_decision(
         near_budget_count,
         offer_count,
         upsell_count,
+        f"{band.floor:.0f}-{band.ceil:.0f}" if band else None,
+        band.source if band else None,
+        band.in_band if band else None,
     )

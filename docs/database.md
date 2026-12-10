@@ -257,7 +257,8 @@ Unique on `(phone, host_id)` — the same phone number calling two different hos
 | `host_id` | UUID FK → users, cascade delete, nullable at column level | nullable only for pre-Guest-Memory legacy rows; every new row must set it |
 | `phone` | String(32), indexed, not null | |
 | `name` | String(255), nullable | |
-| `total_stays` | Integer, default 0 | `0` means this row was just created for the current call — a genuinely first-time caller |
+| `call_count` | Integer, default 0 | Calls from this guest that produced a Lead (migration `d1a7c3e9b5f4`). `0` means this row was just created for the current call — a genuinely first-time caller |
+| `total_stays` | Integer, default 0 | **Deprecated.** Always counted calls, never stays; written as a mirror of `call_count` so old readers keep working. Completed stays are computed from bookings (`guest_booking_service.completed_stays`: check-out passed, matched by phone, per host), not stored |
 | `preferences` | JSONB dict, default `{}` | |
 | `notes` | Text, nullable | |
 | `last_property_id` | UUID FK → properties, `SET NULL` | |

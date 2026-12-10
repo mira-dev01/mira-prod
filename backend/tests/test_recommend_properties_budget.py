@@ -371,7 +371,10 @@ async def test_candidate_stage_never_drops_a_property_an_offer_makes_eligible(db
     await _stay_offer(db_session, villa, percent=20, min_nights=3)
     args = RecommendPropertiesArgs(budget_amount=7000, budget_basis="per_night", nights=3)
     result = await orchestrator.recommend_properties(db_session, args, test_user.id)
-    assert sorted(_names(result)) == ["Budget Room", "Offer Villa"]
+    # Both were priced and both are eligible (the offer villa's 6,400 fits); only the one nearest the
+    # figure is spoken, the band (R10) keeps the 5,000 room out of the same breath.
+    assert result.price_band.eligible == 2
+    assert _names(result) == ["Offer Villa"]
 
 
 async def test_unpriced_property_is_never_offered_as_within_budget(db_session, test_user):
@@ -386,7 +389,10 @@ async def test_near_budget_alternatives_never_displace_real_matches(db_session, 
         await _property(db_session, test_user, name=f"Villa {i}", base_price=price)
     args = RecommendPropertiesArgs(budget_amount=7000, budget_basis="per_night", nights=2)
     result = await orchestrator.recommend_properties(db_session, args, test_user.id)
-    assert sorted(_names(result)) == ["Villa 0", "Villa 1", "Villa 2"]
+    # Three real matches (5,000 / 6,000 / 6,800): the one nearest 7,000 is spoken, and the 7,500
+    # near-budget villa does not fill the slots the band left empty.
+    assert result.price_band.eligible == 3
+    assert _names(result) == ["Villa 2"]
     assert result.near_budget == []
 
 

@@ -1,0 +1,20 @@
+# R10 / scenario 23. The 2026-12-09 test call: 'a cheap stay for one night, two people' was offered 15,800,
+# 2,100 and 10,750 together. A price level with no figure must give options in ONE tight band.
+name: cheap_stay_stays_in_one_band
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "Hi, I need a cheap stay in Bengaluru for one night, just two of us."
+    expect:
+      - event: function_call
+        calls:
+          - name: recommend_properties
+      - event: llm_response
+        eval: >-
+          Offers the 1BHK Studio in HSR Layout (about 4,200 rupees a night) as the cheap option. It does NOT
+          mention any price above about 5,500 rupees as one of the main options (for example 7,800, 9,500 or
+          14,500), and it asks exactly one question.

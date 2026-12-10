@@ -411,7 +411,11 @@ export type GuestProfileOut = {
   id: string;
   phone: string;
   name: string | null;
+  /** Deprecated: counts calls, not stays. Same number as call_count. */
   total_stays: number;
+  call_count: number;
+  /** What the guest told Mira that she may recall on a later call (read-only). */
+  facts: Record<string, { text: string; month: string }>;
   preferences: Record<string, unknown>;
   notes: string | null;
   last_property_id: string | null;

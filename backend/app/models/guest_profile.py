@@ -33,8 +33,16 @@ class GuestProfile(UUIDPkMixin, TimestampMixin, Base):
     )
     phone: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
     name: Mapped[str | None] = mapped_column(String(255))
+    # DEPRECATED: despite the name this has always counted CALLS that produced a Lead, never stays. It is kept
+    # (and still written) only so existing readers do not break; use `call_count` for calls and
+    # guest_booking_service.completed_stays for stays (a booking whose check-out has passed).
     total_stays: Mapped[int] = mapped_column(default=0, server_default="0")
+    # Calls from this guest that produced a Lead (what total_stays really counted).
+    call_count: Mapped[int] = mapped_column(default=0, server_default="0")
     preferences: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    # What the guest told us that Mira may recall later: {kind: {"text", "month"}}. Written only from the call's
+    # own Lead, filtered and expired by app/services/guest_facts.py -- never inferred, never edited by hosts.
+    facts: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     notes: Mapped[str | None] = mapped_column(Text)
 
     last_property_id: Mapped[uuid.UUID | None] = mapped_column(

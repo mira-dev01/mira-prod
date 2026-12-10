@@ -140,7 +140,7 @@ export default function GuestProfilePage() {
       </div>
 
       <Sheet>
-        <MetricCell label="Total stays" value={detail.total_stays} />
+        <MetricCell label="Calls" value={detail.call_count} />
         <MetricCell label="Lifetime revenue" value={`₹${detail.lifetime_revenue.toLocaleString("en-IN")}`} accent />
         <MetricCell
           label="Preferred language"
@@ -170,7 +170,7 @@ export default function GuestProfilePage() {
 
         <CellCard className="md:col-span-6">
           <CardHeader>
-            <CellTitle>Previous stays &amp; conversations</CellTitle>
+            <CellTitle>Previous conversations</CellTitle>
           </CardHeader>
           <CardContent>
             {detail.conversation_summaries.length === 0 ? (

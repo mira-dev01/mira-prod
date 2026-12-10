@@ -14,6 +14,7 @@ from app.models.negotiation_rule import NegotiationRule
 from app.models.property import Property
 from app.voice.conversation_state import ConversationState, NegotiationEvent
 from app.voice.tools import build_voice_tools
+from tests.stay_helpers import add_past_stays
 
 
 class _FakeFunctionCallParams:
@@ -217,9 +218,10 @@ async def test_abuse_7_repeat_guest_with_staged_policy_still_gets_repeat_guest_p
         NegotiationRule(host_id=test_user.id, rule_type="discount_guest_requests", stages=[{"order": 0, "value": 3}], status="approved")
     )
     db_session.add(NegotiationRule(host_id=test_user.id, rule_type="discount_repeat_guest", discount_percent=14, status="approved"))
-    guest = GuestProfile(host_id=test_user.id, phone="+919990002222", total_stays=5)
+    guest = GuestProfile(host_id=test_user.id, phone="+919990002222", call_count=5)
     db_session.add(guest)
     await db_session.commit()
+    await add_past_stays(db_session, test_user.id, guest.phone, 5)
     await db_session.refresh(guest)
 
     state = ConversationState()

@@ -80,7 +80,7 @@ async def get_or_create_guest_profile(
     if guest is not None:
         return guest
 
-    guest = GuestProfile(phone=caller_number, host_id=host_id, name=name, total_stays=0)
+    guest = GuestProfile(phone=caller_number, host_id=host_id, name=name, call_count=0, total_stays=0)
     db.add(guest)
     await db.commit()
     await db.refresh(guest)

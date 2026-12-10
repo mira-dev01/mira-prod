@@ -19,8 +19,12 @@ class GuestProfileOut(BaseModel):
     id: uuid.UUID
     phone: str
     name: str | None
+    # Deprecated: counts calls, not stays (same number as call_count). Kept so existing API clients keep working.
     total_stays: int
+    call_count: int
     preferences: dict
+    # What the guest told Mira that she may recall on a later call (read-only; see services/guest_facts.py).
+    facts: dict
     notes: str | None
     last_property_id: uuid.UUID | None
     preferred_language: str | None

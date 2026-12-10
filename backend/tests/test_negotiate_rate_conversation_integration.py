@@ -18,6 +18,7 @@ from app.models.property import Property
 from app.voice.conversation_state import ConversationState
 from app.voice.state_prompt_sync import build_state_block_content
 from app.voice.tools import build_voice_tools
+from tests.stay_helpers import add_past_stays
 
 
 class _FakeFunctionCallParams:
@@ -527,9 +528,10 @@ async def test_30_existing_repeat_guest_behavior_unchanged(test_property, db_ses
     from app.models.guest_profile import GuestProfile
 
     db_session.add(NegotiationRule(host_id=test_user.id, rule_type="discount_repeat_guest", discount_percent=9, status="approved"))
-    guest = GuestProfile(phone="+919998887777", host_id=test_user.id, total_stays=3)
+    guest = GuestProfile(phone="+919998887777", host_id=test_user.id, call_count=3)
     db_session.add(guest)
     await db_session.commit()
+    await add_past_stays(db_session, test_user.id, guest.phone, 3)
     await db_session.refresh(guest)
 
     state = ConversationState()

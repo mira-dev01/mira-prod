@@ -274,7 +274,10 @@ async def test_around_budget_matches_the_band_not_just_a_ceiling(db_session, tes
     )
     args = RecommendPropertiesArgs(budget_amount=4000, budget_approximate=True, budget_basis="per_night", nights=2)
     result = await orchestrator.recommend_properties(db_session, args, test_user.id)
-    assert _names(result) == ["Low", "Exact", "High"]
+    # Nearest the guest's figure first, two at most (R10/R11): the band is 3,500 to 4,500, three eligible.
+    assert _names(result) == ["Exact", "Low"]
+    assert result.price_band.in_band == 3
+    assert (result.price_band.floor, result.price_band.ceil) == (3500, 4500)
     text = render_recommendation_text(result)
     assert "around ₹4,000 per night" in text and "roughly ₹3,400 to ₹4,600" in text
     assert "Too Cheap" not in text and "Far" not in text
@@ -287,12 +290,15 @@ async def test_around_with_nothing_inside_falls_back_to_the_close_ones(db_sessio
     assert _names(result) == [] and _near(result) == ["Edge"]
 
 
-async def test_under_x_is_exactly_as_before_cheap_properties_still_match(db_session, test_user):
+async def test_under_x_keeps_cheap_properties_eligible_but_speaks_only_the_ones_nearest_x(db_session, test_user):
+    """R10: a cheap stay is still ELIGIBLE under X (it is counted in the band's `eligible`), but it is not
+    spoken beside a 9,000 one -- the options spoken together sit in one tight band."""
     await _portfolio(db_session, test_user, {"Cheap": 2500, "Mid": 9000, "Over": 11000})
     args = RecommendPropertiesArgs(budget_amount=10000, budget_basis="per_night", nights=2)
     result = await orchestrator.recommend_properties(db_session, args, test_user.id)
-    assert _names(result) == ["Cheap", "Mid"]
-    assert _near(result) == ["Over"]
+    assert _names(result) == ["Mid"]
+    assert (result.price_band.eligible, result.price_band.in_band) == (2, 1)
+    assert _near(result) == []  # the freed slots are not refilled with a just-over-budget option
     assert "BELOW" not in render_recommendation_text(result)
 
 
@@ -530,7 +536,9 @@ async def test_a_plain_budget_call_never_touches_range_state(db_session, test_us
     await _tools(state, test_user.id)["recommend_properties"](
         params, budget_amount=7000, budget_basis="per_night", nights=2
     )
-    assert "Cheap" in params.result and "Mid" in params.result
+    # Both are eligible; only the one nearest the figure is spoken (the band, R10).
+    assert "Mid" in params.result and "Cheap" not in params.result
+    assert "PRICE BAND" in params.result
     assert state.slots["budget"] == 7000
     assert "budget_min" not in state.slots and "budget_approximate" not in state.slots
 

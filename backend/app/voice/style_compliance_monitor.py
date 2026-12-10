@@ -40,6 +40,7 @@ import dataclasses
 import time
 from typing import TYPE_CHECKING
 
+from loguru import logger
 from pipecat.frames.frames import Frame, LLMFullResponseEndFrame, LLMFullResponseStartFrame, LLMTextFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
@@ -177,8 +178,12 @@ class StyleComplianceMonitor(FrameProcessor):
         conversation_state=None,
         quality: ConversationQuality | None = None,
         rule: StyleComplianceRule | None = None,
+        guardrails=None,
     ):
         super().__init__()
+        # Optional observation-only relationship checks (relationship_guardrails.py): logs a flag, never
+        # changes a frame, never feeds back into the prompt.
+        self._guardrails = guardrails
         # conversation_state is read ONLY for its .conversation_style
         # reference (a ConversationStyle snapshot) -- never for any other
         # field, preserving the narrow-input-type guarantee described in
@@ -229,3 +234,8 @@ class StyleComplianceMonitor(FrameProcessor):
         result = dataclasses.replace(self._rule.check(self._shadow_text, style), turn_index=self._turn_index)
         if self._quality is not None:
             self._quality.record(result)
+        if self._guardrails is not None:
+            try:
+                self._guardrails.check(self._shadow_text, self._turn_index)
+            except Exception:  # an observer must never be able to raise into a live call
+                logger.exception("relationship guardrail check failed")

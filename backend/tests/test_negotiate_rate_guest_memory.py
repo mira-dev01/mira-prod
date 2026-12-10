@@ -9,6 +9,7 @@ from datetime import date, timedelta
 from app.models.guest_profile import GuestProfile
 from app.models.negotiation_rule import NegotiationRule
 from app.services.pricing_engine import negotiate_rate
+from tests.stay_helpers import add_past_stays
 
 
 def _next_weekday(start: date, weekday: int) -> date:
@@ -26,14 +27,15 @@ async def _approved_repeat_guest_rule(db_session, host_id, percent=8):
 async def test_guest_profile_with_two_plus_stays_triggers_repeat_guest_rule_even_with_loyalty_new(
     test_property, test_user, db_session
 ):
-    """The real signal (GuestProfile.total_stays >= 2 for THIS host) must
+    """The real signal (>= 2 COMPLETED stays with THIS host) must
     win even if the LLM mistakenly/conservatively passes guest_loyalty="new"
     -- this is the whole point of not trusting the LLM-supplied signal
     alone once real data exists."""
     await _approved_repeat_guest_rule(db_session, test_user.id)
-    guest = GuestProfile(phone="+919999999999", host_id=test_user.id, total_stays=3)
+    guest = GuestProfile(phone="+919999999999", host_id=test_user.id, call_count=3)
     db_session.add(guest)
     await db_session.commit()
+    await add_past_stays(db_session, test_user.id, guest.phone, 3)
     await db_session.refresh(guest)
 
     monday = _next_weekday(date.today(), 0)
@@ -53,13 +55,12 @@ async def test_guest_profile_with_two_plus_stays_triggers_repeat_guest_rule_even
 
 
 async def test_guest_profile_with_one_stay_does_not_trigger_repeat_guest_rule(test_property, test_user, db_session):
-    """total_stays == 1 means this is their first-ever call with this host
-    (the current call incremented it from 0 -- see guest_memory_service.py)
-    -- not yet a repeat guest."""
+    """One completed stay is not yet a repeat guest (REPEAT_GUEST_MIN_COMPLETED_STAYS)."""
     await _approved_repeat_guest_rule(db_session, test_user.id)
-    guest = GuestProfile(phone="+919999999999", host_id=test_user.id, total_stays=1)
+    guest = GuestProfile(phone="+919999999999", host_id=test_user.id, call_count=1)
     db_session.add(guest)
     await db_session.commit()
+    await add_past_stays(db_session, test_user.id, guest.phone, 1)
     await db_session.refresh(guest)
 
     monday = _next_weekday(date.today(), 0)
@@ -104,7 +105,7 @@ async def test_no_guest_profile_id_falls_back_to_guest_loyalty_argument(test_pro
 
 async def test_guest_profile_lookup_failure_falls_back_to_guest_loyalty(test_property, test_user, db_session, monkeypatch):
     await _approved_repeat_guest_rule(db_session, test_user.id)
-    guest = GuestProfile(phone="+919999999999", host_id=test_user.id, total_stays=5)
+    guest = GuestProfile(phone="+919999999999", host_id=test_user.id, call_count=5)
     db_session.add(guest)
     await db_session.commit()
     await db_session.refresh(guest)

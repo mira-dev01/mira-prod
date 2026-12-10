@@ -73,18 +73,21 @@ from app.services import (
     call_service,
     call_summary_email,
     call_summary_service,
-    faq_service,
     guest_booking_service,
     guest_calling_notification,
+    guest_facts,
     guest_memory_service,
     lead_service,
     policy_stance,
     pricing_engine,
     missed_call_service,
     recovery_service,
+    relationship_service,
     ticket_service,
     usage_meter,
 )
+from app.utils.dates import today_ist
+from app.voice.relationship_guardrails import RelationshipGuardrails
 from app.voice.audio_input_observer import AudioInputContext, AudioInputObserver, BotSpeechTap
 from app.voice.backchannel_start_strategy import BackchannelAwareUserTurnStartStrategy
 from app.voice.barge_in_ducking import BargeInDuckingProcessor
@@ -1050,6 +1053,7 @@ async def _run_pipeline(
     call_lease_token: str | None = None,
     host_handoff_phrase: str = _HOST_HANDOFF_PHRASE,
     eval_mode: bool = False,
+    recall_facts: tuple[str, ...] = (),
 ) -> None:
     # NOTE: we deliberately do NOT create a Lead row up front. Doing so gave
     # every connection attempt its own empty lead, and a browser/ICE
@@ -1101,6 +1105,7 @@ async def _run_pipeline(
             failed_services=failed_services,
             release_call_lease=lease_guard.release,
             eval_mode=eval_mode,
+            recall_facts=recall_facts,
         )
     except asyncio.CancelledError:
         # Not a system failure -- normal shutdown path (e.g. worker restart,
@@ -1559,7 +1564,10 @@ async def _run_pipeline_inner(
     failed_services: set[str] | None = None,
     release_call_lease=None,
     eval_mode: bool = False,
+    recall_facts: tuple[str, ...] = (),
 ) -> None:
+    # `recall_facts`: the plain-text facts the prompt allowed Mira to recall on this call (the relationship
+    # guardrail monitor counts callbacks against them; observation only).
     # `eval_mode` is only ever True from scripts/run_eval_bot.py (the pipecat eval
     # harness): STT/TTS become pass-throughs and the post-call steps are skipped.
     # See app/voice/eval_mode.py.
@@ -1721,7 +1729,7 @@ async def _run_pipeline_inner(
     # SearchApi.io fetch worth up to ~30s. check_calendar/search_faq stay
     # unscoped -- DB-only, no equivalent external-API long-tail risk. See
     # app/voice/slow_tool_filler.py for the full per-tool reasoning.
-    slow_tool_filler = SlowToolFillerProcessor()
+    slow_tool_filler = SlowToolFillerProcessor(conversation_state=conversation_state)
     # Silent keyboard bed during lookups; sits just before transport.output().
     typing_sound = TypingSoundProcessor() if settings.typing_sound_enabled else None
     # Cuts a response short, mid-stream, the moment it starts repeating
@@ -1750,7 +1758,9 @@ async def _run_pipeline_inner(
     # state_prompt_sync on the NEXT turn to ask ConversationStyle for a
     # more emphatic rendering of the SAME style -- never a rewrite of THIS
     # turn's audio. See app/voice/style_compliance_monitor.py.
-    style_compliance_monitor = StyleComplianceMonitor(conversation_state, conversation_quality)
+    style_compliance_monitor = StyleComplianceMonitor(
+        conversation_state, conversation_quality, guardrails=RelationshipGuardrails(recall_facts)
+    )
     # Final structural gate, right before tts -- catches a malformed/
     # concatenated response SHAPE (multiple questions, multiple greetings,
     # a duplicated safe-line, a punctuation flood, an unfinished trailing
@@ -2737,6 +2747,12 @@ async def run_voice_pipeline(websocket: WebSocket, call_data: CallData) -> None:
                 db, host_user_id, guest.id if guest else None, caller_number
             )
             repeat_guest_discount = await pricing_engine.has_repeat_guest_discount(db, host_user_id)
+            stays = await guest_booking_service.completed_stays(db, host_user_id, caller_number)
+            relationship = (
+                relationship_service.build_relationship(guest, stays, active_booking, today_ist())
+                if settings.relationship_warmth_enabled
+                else None
+            )
 
             if property_ is not None:
                 host = await db.get(User, property_.user_id)
@@ -2760,13 +2776,13 @@ async def run_voice_pipeline(websocket: WebSocket, call_data: CallData) -> None:
                         property_.id, session.id, caller_number
                     )
                 )
-                verified_faq_entries = await faq_service.list_verified_property_faq(db, property_.id)
                 system_prompt = build_system_prompt(
                     property_, guest, host, active_booking, caller_phone=caller_number,
-                    verified_faq_entries=verified_faq_entries, repeat_guest_discount=repeat_guest_discount,
+                    repeat_guest_discount=repeat_guest_discount,
+                    completed_stays=stays.count, relationship=relationship,
                     payments_enabled=await payment_service.payments_enabled_for(host),
                 )
-                first_message = first_message_for(property_, guest, host)
+                first_message = first_message_for(property_, guest, host, relationship)
                 property_id = property_.id
                 property_name = property_.spoken_name or property_.display_name or property_.name
                 voice_gender = host.agent_voice_gender
@@ -2785,11 +2801,12 @@ async def run_voice_pipeline(websocket: WebSocket, call_data: CallData) -> None:
                 )
                 system_prompt = build_lead_system_prompt(
                     lead_user, properties, guest, active_booking, caller_phone=caller_number,
-                    repeat_guest_discount=repeat_guest_discount,
+                    repeat_guest_discount=repeat_guest_discount, completed_stays=stays.count,
+                    relationship=relationship,
                     payments_enabled=await payment_service.payments_enabled_for(lead_user),
                     has_party_rules=await policy_stance.host_has_party_rules(db, lead_user.id, properties),
                 )
-                first_message = lead_first_message_for(lead_user, guest)
+                first_message = lead_first_message_for(lead_user, guest, relationship)
                 property_id = None
                 property_name = None
                 voice_gender = lead_user.agent_voice_gender
@@ -2839,6 +2856,11 @@ async def run_voice_pipeline(websocket: WebSocket, call_data: CallData) -> None:
         voice_gender=voice_gender,
         call_lease_token=lease.token if lease is not None else None,
         host_handoff_phrase=host_handoff_phrase,
+        recall_facts=(
+            tuple(text for _, text in guest_facts.recallable_facts(guest.facts if guest else None, today_ist()))
+            if settings.relationship_warmth_enabled
+            else ()
+        ),
     )
 
 
@@ -2991,6 +3013,12 @@ async def run_voice_pipeline_twilio(websocket: WebSocket, call_data: CallData) -
                 db, host_user_id, guest.id if guest else None, caller_number
             )
             repeat_guest_discount = await pricing_engine.has_repeat_guest_discount(db, host_user_id)
+            stays = await guest_booking_service.completed_stays(db, host_user_id, caller_number)
+            relationship = (
+                relationship_service.build_relationship(guest, stays, active_booking, today_ist())
+                if settings.relationship_warmth_enabled
+                else None
+            )
 
             if property_ is not None:
                 host = await db.get(User, property_.user_id)
@@ -3009,13 +3037,13 @@ async def run_voice_pipeline_twilio(websocket: WebSocket, call_data: CallData) -
                         property_.id, session.id, caller_number
                     )
                 )
-                verified_faq_entries = await faq_service.list_verified_property_faq(db, property_.id)
                 system_prompt = build_system_prompt(
                     property_, guest, host, active_booking, caller_phone=caller_number,
-                    verified_faq_entries=verified_faq_entries, repeat_guest_discount=repeat_guest_discount,
+                    repeat_guest_discount=repeat_guest_discount,
+                    completed_stays=stays.count, relationship=relationship,
                     payments_enabled=await payment_service.payments_enabled_for(host),
                 )
-                first_message = first_message_for(property_, guest, host)
+                first_message = first_message_for(property_, guest, host, relationship)
                 property_id = property_.id
                 property_name = property_.name
                 voice_gender = host.agent_voice_gender
@@ -3034,11 +3062,12 @@ async def run_voice_pipeline_twilio(websocket: WebSocket, call_data: CallData) -
                 )
                 system_prompt = build_lead_system_prompt(
                     lead_user, properties, guest, active_booking, caller_phone=caller_number,
-                    repeat_guest_discount=repeat_guest_discount,
+                    repeat_guest_discount=repeat_guest_discount, completed_stays=stays.count,
+                    relationship=relationship,
                     payments_enabled=await payment_service.payments_enabled_for(lead_user),
                     has_party_rules=await policy_stance.host_has_party_rules(db, lead_user.id, properties),
                 )
-                first_message = lead_first_message_for(lead_user, guest)
+                first_message = lead_first_message_for(lead_user, guest, relationship)
                 property_id = None
                 property_name = None
                 voice_gender = lead_user.agent_voice_gender
@@ -3085,6 +3114,11 @@ async def run_voice_pipeline_twilio(websocket: WebSocket, call_data: CallData) -
         voice_gender=voice_gender,
         call_lease_token=lease.token if lease is not None else None,
         host_handoff_phrase=host_handoff_phrase,
+        recall_facts=(
+            tuple(text for _, text in guest_facts.recallable_facts(guest.facts if guest else None, today_ist()))
+            if settings.relationship_warmth_enabled
+            else ()
+        ),
     )
 
 

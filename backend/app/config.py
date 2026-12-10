@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     # connect() rejects an unrecognized "sslmode"/"ssl" kwarg forwarded from
     # the URL). Consumed as connect_args={"ssl": True} in database.py /
     # alembic/env.py, where asyncpg wants a bool/SSLContext, not a
-    # query-string value. Render's own internal DB URL has no such param, so
+    # query-string value. The platform's own internal DB URL has no such param, so
     # this correctly stays False there and TLS isn't forced on it.
     database_requires_ssl: bool = False
 
@@ -213,7 +213,7 @@ class Settings(BaseSettings):
 
     # Platform-wide kill switch, independent of whether Twilio credentials are
     # even set. Default True (today's unchanged behavior). Flip to False at
-    # the infra level (Render env var or local .env, no code change) when
+    # the infra level (Railway env var or local .env, no code change) when
     # Twilio is degraded/down account-wide -- every send_whatsapp/send_photos/
     # escalate_to_host WhatsApp attempt is skipped and the email + wa.me-link
     # fallback takes over instead (see tool_handlers.py). Deliberately NOT a
@@ -646,6 +646,15 @@ class Settings(BaseSettings):
     # gap. Default shadow: run it on real calls for a week, review the
     # kb_guard_would_block lines for false positives, then switch to enforce.
     kb_guard_mode: str = "shadow"
+
+    # Engineering kill-switches for the conversational-building work (docs/conversational-building.md, T3.3).
+    # Both default ON and are deliberately NOT host-visible settings (R3: warmth is a product default).
+    # relationship_warmth_enabled: the stage greeting, the relationship block in the prompt, the remembered
+    #   facts (stored after a call AND recalled) and their guardrails. Off = every caller is treated as before.
+    # sales_conversation_enabled: price bands + the tier-up teaser, "did you mean <city>?", and the
+    #   low-interest "send the pictures and prices" hand-off. Off = the search and the replies run as before.
+    relationship_warmth_enabled: bool = True
+    sales_conversation_enabled: bool = True
     # Sampling temperature for the voice LLM (Groq and OpenRouter paths). A
     # lower value makes the model less likely to improvise detail the knowledge
     # base doesn't contain -- a secondary mitigation, behind search_faq's

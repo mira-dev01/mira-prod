@@ -225,7 +225,7 @@ llm_health: dict[str, dict] = {}
 
 async def _check_llm_health() -> None:
     # OpenRouter (and Groq) cold-starts its routing to the model backend on
-    # the first request after idle -- on Render this adds 5-8s to the first
+    # the first request after idle -- on a free-tier host this adds 5-8s to the first
     # real call. Firing a 1-token ping keeps the route warm and, for Groq,
     # doubles as a per-model health/rate-limit check: a 429 (e.g. gpt-oss-120b
     # hitting its per-model rate limit under call load -- account is on a

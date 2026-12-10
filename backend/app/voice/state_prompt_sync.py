@@ -313,6 +313,16 @@ _LOW_CONFIDENCE_HINT = (
 )
 
 
+# R12 / S4: the guest sounds non-committal after the options. Shown for ONE reply (ConversationState.
+# note_guest_turn), so the offer is made at most once per call.
+_LOW_INTEREST_HINT = (
+    "The guest sounds non-committal and has not asked about price, dates or details. Do not push and do not ask "
+    "another qualifying question this reply. Offer ONCE, in one short line, to send them the pictures and "
+    "prices of the places you just spoke about ({shown}) on WhatsApp so they can look and come back to you "
+    "(this overrides the objective above for this reply). Then wait for their answer."
+)
+
+
 def build_state_block_content(state: ConversationState, quality: "ConversationQuality | None" = None) -> str:
     """Returns "" when there's nothing worth surfacing yet (no slots known,
     still at the default greeting goal, no language detected yet) -- this
@@ -336,6 +346,7 @@ def build_state_block_content(state: ConversationState, quality: "ConversationQu
         and not state.waived_fields
         and not state.last_transcript_low_confidence
         and not state.area_not_served
+        and not state.low_interest_pending
     ):
         return ""
 
@@ -400,6 +411,9 @@ def build_state_block_content(state: ConversationState, quality: "ConversationQu
         )
     if goal_hint:
         lines.append(f"Current objective: {goal_hint}")
+    if state.low_interest_pending:
+        shown = ", ".join(o["name"] for o in state.recommendations_shown)
+        lines.append(_LOW_INTEREST_HINT.format(shown=shown))
     if state.last_transcript_low_confidence:
         lines.append(_LOW_CONFIDENCE_HINT)
     if language_hint:

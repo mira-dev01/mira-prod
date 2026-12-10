@@ -249,6 +249,41 @@ class ConversationState:
     # area. Cleared by the next search that does not report a missing area.
     area_not_served: str | None = None
 
+    # R12 / S4 -- is the guest losing interest after the options? Per call only, never saved (the outcome is
+    # recorded as the lead's follow-up, not here). `interest_score` moves with each guest turn
+    # (interest_signal); `low_interest_pending` is True for exactly one guest turn once it crosses the
+    # threshold after something was shown, and `handoff_offered` then stays True so the offer to send the
+    # pictures and prices is made at most once per call.
+    interest_score: int = 0
+    low_interest_pending: bool = False
+    handoff_offered: bool = False
+
+    def note_guest_turn(self, text: str | None) -> None:
+        """Feed one real guest turn to the interest score. A clear sign of interest resets it; a brush-off or
+        a bare "okay" adds to it, but only once options were shown and the offer has not been made yet."""
+        from app.config import settings  # not at module level: keeps this dataclass module light
+        from app.voice import interest_signal
+
+        if not settings.sales_conversation_enabled:
+            return
+        if self.low_interest_pending:
+            # The offer lived for the turn Mira replied to; whatever the guest says next, it was made.
+            self.low_interest_pending = False
+            self.handoff_offered = True
+        signal = interest_signal.classify(text)
+        if signal == "high":
+            self.interest_score = 0
+            return
+        if not self.recommendations_shown or self.handoff_offered or self.escalated:
+            return
+        if signal == "low":
+            self.interest_score += interest_signal.LOW_SCORE
+        elif signal == "ack":
+            self.interest_score += interest_signal.ACK_SCORE
+        if self.interest_score >= interest_signal.HANDOFF_THRESHOLD:
+            self.low_interest_pending = True
+            self.interest_score = 0
+
     def is_area_not_served(self, location: str | None) -> bool:
         """True when `location` is the area a search just found nothing in, so update_lead
         does not record it as a usable preferred area."""

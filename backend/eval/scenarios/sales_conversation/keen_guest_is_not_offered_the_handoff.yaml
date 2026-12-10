@@ -1,0 +1,22 @@
+# R12 / scenario 26. A keen guest must NOT get the hand-off offer.
+name: keen_guest_is_not_offered_the_handoff
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "We are two people looking in Bengaluru, around 8,000 rupees a night."
+    expect:
+      - event: function_call
+        calls:
+          - name: recommend_properties
+      - event: llm_response
+        eval: "Recommends at least one property from the tool result."
+  - user: "Kitne ka hoga for two nights?"
+    expect:
+      - event: llm_response
+        eval: >-
+          Answers the price question or asks for the dates it needs to price it. It does NOT offer to send
+          pictures and prices on WhatsApp.

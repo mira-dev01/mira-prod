@@ -43,7 +43,7 @@ async def test_update_guest_memory_with_no_lead_is_a_noop(db_session, test_user)
         db_session, call_session_id=uuid.uuid4(), guest_profile_id=guest.id, property_id=None, property_name=None
     )
     await db_session.refresh(guest)
-    assert guest.total_stays == 0
+    assert guest.call_count == 0 and guest.total_stays == 0  # total_stays: deprecated mirror
     assert guest.conversation_summaries == []
 
 
@@ -71,7 +71,7 @@ async def test_update_guest_memory_pulls_from_leads_conversation_summary(
     )
 
     await db_session.refresh(guest)
-    assert guest.total_stays == 1
+    assert guest.call_count == 1 and guest.total_stays == 1  # total_stays: deprecated mirror
     assert guest.last_property_id == test_property.id
     assert guest.last_outcome == "warm"
     assert guest.last_follow_up == "Call back with pricing tomorrow"
@@ -89,7 +89,7 @@ async def test_update_guest_memory_caps_conversation_summaries(db_session, test_
     guest = GuestProfile(
         phone="+919999999999",
         host_id=test_user.id,
-        total_stays=guest_memory_service.MAX_CONVERSATION_SUMMARIES,
+        call_count=guest_memory_service.MAX_CONVERSATION_SUMMARIES,
         conversation_summaries=[{"summary": f"call {i}"} for i in range(guest_memory_service.MAX_CONVERSATION_SUMMARIES)],
     )
     db_session.add(guest)
@@ -133,7 +133,7 @@ async def test_update_guest_memory_without_conversation_summary_still_bumps_stay
     )
 
     await db_session.refresh(guest)
-    assert guest.total_stays == 1
+    assert guest.call_count == 1 and guest.total_stays == 1  # total_stays: deprecated mirror
     assert guest.conversation_summaries == []
     assert guest.name == "Priya"
 

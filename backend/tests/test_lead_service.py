@@ -85,7 +85,7 @@ async def test_backfill_lead_never_overwrites_guest_stated_name(test_user, test_
 
 
 async def _guest_profile(db_session, host_id, phone="+919999911111"):
-    guest = GuestProfile(host_id=host_id, phone=phone, total_stays=1)
+    guest = GuestProfile(host_id=host_id, phone=phone, call_count=1)
     db_session.add(guest)
     await db_session.commit()
     await db_session.refresh(guest)

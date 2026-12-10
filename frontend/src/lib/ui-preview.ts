@@ -435,9 +435,9 @@ const agentConfig = {
   payment_overrides: { "preview-prop-1": { kind: "full" } },
 };
 const guestRows = [
-  { id: "g1", phone: "+919811100001", name: "Aarav Mehta", total_stays: 3, preferences: { room: "High floor" }, notes: "Prefers WhatsApp.", last_property_id: "preview-prop-0", preferred_language: "english", last_outcome: "Asked for a call back", last_follow_up: "Call about the villa rate", last_call_at: ago(2), conversation_summaries: [], created_at: ago(900) },
-  { id: "g2", phone: "+919811100002", name: "Priya Nair", total_stays: 1, preferences: {}, notes: null, last_property_id: null, preferred_language: "hindi", last_outcome: null, last_follow_up: null, last_call_at: ago(30), conversation_summaries: [], created_at: ago(500) },
-  { id: "g3", phone: "+919811100003", name: null, total_stays: 0, preferences: {}, notes: null, last_property_id: null, preferred_language: null, last_outcome: null, last_follow_up: null, last_call_at: null, conversation_summaries: [], created_at: ago(100) },
+  { id: "g1", phone: "+919811100001", name: "Aarav Mehta", total_stays: 3, call_count: 3, facts: {}, preferences: { room: "High floor" }, notes: "Prefers WhatsApp.", last_property_id: "preview-prop-0", preferred_language: "english", last_outcome: "Asked for a call back", last_follow_up: "Call about the villa rate", last_call_at: ago(2), conversation_summaries: [], created_at: ago(900) },
+  { id: "g2", phone: "+919811100002", name: "Priya Nair", total_stays: 1, call_count: 1, facts: {}, preferences: {}, notes: null, last_property_id: null, preferred_language: "hindi", last_outcome: null, last_follow_up: null, last_call_at: ago(30), conversation_summaries: [], created_at: ago(500) },
+  { id: "g3", phone: "+919811100003", name: null, total_stays: 0, call_count: 0, facts: {}, preferences: {}, notes: null, last_property_id: null, preferred_language: null, last_outcome: null, last_follow_up: null, last_call_at: null, conversation_summaries: [], created_at: ago(100) },
 ];
 const guestDetail = {
   ...guestRows[0], lifetime_revenue: 412000,

@@ -19,15 +19,20 @@ An unknown word never resolves ("Juhu Bangalore" is `none`, not "Bengaluru"): th
 free-text match, which finds nothing and reports the area as not on file.
 """
 
+import json
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
+from difflib import SequenceMatcher
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.property import Property
-from app.services.geo.text import normalize, skeleton, strip_filler
+from app.services.geo.text import normalize, skeleton, sound_key, strip_filler
 from app.services.property.locality import locality_key
 
 _MIN_SKELETON_LEN = 5
@@ -184,3 +189,116 @@ async def load_host_places(db: AsyncSession, host_user_id: uuid.UUID) -> HostPla
     localities = tuple(sorted({(loc, city) for loc, city in rows if loc}, key=lambda r: (r[0].lower(), r[1] or "")))
     cities = tuple(sorted({city for _, city in rows if city}, key=str.lower))
     return HostPlaces(localities=localities, cities=cities)
+
+
+# --- "Did you mean ...?" for a place the guest's words did not match -----------------------------------
+#
+# Speech-to-text turns "Bangalore" into "Bangle". resolve() above only joins spellings that fold to the
+# same key, so a sound-alike used to fall through to "we have nothing in Bangle". suggest() runs ONLY after
+# resolve() found nothing, compares the heard words with the host's OWN cities and localities (plus the
+# other names for a city, place_aliases.json), and returns what to ASK the guest. It never picks a place
+# for them and never names a place the host does not have.
+
+SUGGEST_CONFIDENT = 0.80  # at or above this, the best candidate is worth asking about
+SUGGEST_POSSIBLE = 0.70  # at or above this, a candidate is listed when two are close
+SUGGEST_MARGIN = 0.10  # the best must beat the runner-up by this much to be the only one asked about
+SUGGEST_MAX_CANDIDATES = 3
+_MIN_HEARD_LEN = 3
+
+_ALIASES_FILE = Path(__file__).resolve().parents[1] / "data" / "place_aliases.json"
+
+
+@dataclass(frozen=True)
+class PlaceSuggestion:
+    # "confident": one place to ask about; "ambiguous": two or three; "none": nothing close enough.
+    outcome: Literal["confident", "ambiguous", "none"] = "none"
+    candidates: tuple[str, ...] = ()
+
+
+NO_SUGGESTION = PlaceSuggestion()
+
+
+@lru_cache(maxsize=1)
+def _alias_groups() -> tuple[tuple[str, ...], ...]:
+    """The data file's groups of names for one place. A missing or broken file means no aliases (the
+    plain sound/spelling comparison still runs), never an error mid-call."""
+    try:
+        groups = json.loads(_ALIASES_FILE.read_text(encoding="utf-8")).get("groups", [])
+        return tuple(tuple(str(n) for n in g if isinstance(n, str)) for g in groups if isinstance(g, list))
+    except (OSError, ValueError):
+        return ()
+
+
+def _names_for(place: str) -> list[str]:
+    """The place's own name plus every other name a caller uses for it."""
+    from app.services.property.retrieval.filter_builder import _CITY_SYNONYMS  # not at module level: it imports this module
+
+    key = strip_filler(normalize(place)).replace(" ", "")
+    names = [place, *_CITY_SYNONYMS.get(place.strip().lower(), [])]
+    for group in _alias_groups():
+        if key in {strip_filler(normalize(n)).replace(" ", "") for n in group}:
+            names.extend(group)
+    return names
+
+
+def _similarity(heard: str, name: str) -> float:
+    """0..1: the better of the spelling and the sound comparison, on the words run together."""
+    a = strip_filler(normalize(heard)).replace(" ", "")
+    b = strip_filler(normalize(name)).replace(" ", "")
+    if len(a) < _MIN_HEARD_LEN or not b:
+        return 0.0
+    spelling = SequenceMatcher(None, a, b).ratio()
+    sa, sb = sound_key(a), sound_key(b)
+    sound = SequenceMatcher(None, sa, sb).ratio() if sa and sb else 0.0
+    # A sound match between very short keys ("ga" for "goa", "gaya", "gua") proves little: it only counts
+    # when the first letter agrees and the lengths are close.
+    if len(sb) <= 3 and not (a[0] == b[0] and abs(len(a) - len(b)) <= 2):
+        sound = 0.0
+    return max(spelling, sound)
+
+
+def suggest(
+    text: str | None,
+    host_localities: Iterable[tuple[str, str | None]],
+    host_cities: Iterable[str],
+) -> PlaceSuggestion:
+    """Which of the host's own cities/localities the guest probably meant, when resolve() found none.
+    Looks at the whole phrase and at each run of up to three words in it ("somewhere near Bengal ore")."""
+    tokens = strip_filler(normalize(text)).split()
+    if not tokens:
+        return NO_SUGGESTION
+    heard = {"".join(tokens[i : i + n]) for n in range(1, min(len(tokens), 3) + 1) for i in range(len(tokens) - n + 1)}
+    heard.add("".join(tokens))
+
+    # The guest already named one of the host's cities exactly ("Juhu Bangalore"): the part they said that
+    # the host does not have is an AREA missing from a city that exists, which resolve()'s caller reports
+    # as not on file. A sound-alike for the city would only ask them about the city they just named.
+    if any(_city_keys(city) & heard for city in host_cities if city):
+        return NO_SUGGESTION
+
+    places: dict[str, str] = {}  # compact key -> the host's own spelling, spoken back to the guest
+    for city in host_cities:
+        if city:
+            places.setdefault(strip_filler(normalize(city)).replace(" ", ""), city)
+    for locality, _city in host_localities:
+        if locality:
+            places.setdefault(strip_filler(normalize(locality)).replace(" ", ""), locality)
+
+    scored: list[tuple[float, str]] = []
+    for display in places.values():
+        names = _names_for(display)
+        best = max((_similarity(h, n) for h in heard for n in names), default=0.0)
+        if best >= SUGGEST_POSSIBLE:
+            scored.append((best, display))
+    if not scored:
+        return NO_SUGGESTION
+    scored.sort(key=lambda row: (-row[0], row[1].lower()))
+    top_score = scored[0][0]
+    if top_score < SUGGEST_CONFIDENT:
+        # Nothing is clearly it; two or three plausible places are still worth asking about.
+        close = [name for score, name in scored if score >= SUGGEST_POSSIBLE][:SUGGEST_MAX_CANDIDATES]
+        return PlaceSuggestion("ambiguous", tuple(close)) if len(close) > 1 else NO_SUGGESTION
+    runners = [name for score, name in scored[1:] if top_score - score < SUGGEST_MARGIN]
+    if not runners:
+        return PlaceSuggestion("confident", (scored[0][1],))
+    return PlaceSuggestion("ambiguous", tuple([scored[0][1], *runners][:SUGGEST_MAX_CANDIDATES]))

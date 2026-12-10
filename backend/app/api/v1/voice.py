@@ -97,7 +97,7 @@ def _ice_servers() -> list[IceServer]:
     # STUN alone only helps the two sides discover each other's public
     # address -- it doesn't relay media, so on hosts that don't allow a
     # direct UDP connection through (most cloud platforms, confirmed by ICE
-    # timing out entirely on Render) it's not sufficient by itself. TURN
+    # timing out entirely on a cloud host) it's not sufficient by itself. TURN
     # relays the actual audio through a third server over a connection that
     # looks like normal outbound traffic, which works around that. Optional:
     # falls back to STUN-only (fine on localhost) if not configured.

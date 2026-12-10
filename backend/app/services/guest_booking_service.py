@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.booking import Booking
 from app.models.guest_profile import GuestProfile
 from app.models.lead import Lead
+from app.models.payment import PaymentRequest
 from app.models.property import Property
 from app.services import lead_service
 from app.utils.dates import today_ist
@@ -190,3 +191,70 @@ async def find_active_booking(
     ]
     # find_bookings sorts newest first; the stay that matters is the soonest.
     return upcoming[-1] if upcoming else None
+
+
+# A "stay" is a booking whose check-out date has passed -- never a phone call. These two numbers are what the
+# returning-guest discount and the relationship stage (loyal / returning) are built on.
+REPEAT_GUEST_MIN_COMPLETED_STAYS = 2
+
+
+@dataclass(frozen=True)
+class CompletedStays:
+    count: int = 0
+    last_check_out: date | None = None
+    # The property of the most recent stay, when it is known (a closed-lead stay does not carry one).
+    last_property_name: str | None = None
+
+
+async def _closed_lead_stays(
+    db: AsyncSession, host_id: uuid.UUID, phone_key: str, today: date
+) -> set[tuple[date | None, date]]:
+    """Past stays the host CLOSED rather than marked booked (a host-closed lead, or one the host's own rule
+    closed). Kept under the same rule active_booking_service uses to list a closed lead as a booking: it must
+    carry a paid payment request or a calendar block, so an enquiry the host merely closed is not a stay."""
+    paid = select(PaymentRequest.id).where(PaymentRequest.lead_id == Lead.id, PaymentRequest.status == "paid").exists()
+    on_calendar = select(Booking.id).where(Booking.mira_attribution_lead_id == Lead.id).exists()
+    stmt = (
+        select(Lead.check_in, Lead.check_out)
+        .outerjoin(GuestProfile, Lead.guest_profile_id == GuestProfile.id)
+        .where(
+            Lead.user_id == host_id,
+            Lead.status == "closed",
+            Lead.check_out.is_not(None),
+            Lead.check_out < today,
+            or_(_sql_phone_key(Lead.phone) == phone_key, _sql_phone_key(GuestProfile.phone) == phone_key),
+            or_(paid, on_calendar),
+        )
+    )
+    return {(check_in, check_out) for check_in, check_out in (await db.execute(stmt)).all()}
+
+
+async def completed_stays(
+    db: AsyncSession, host_id: uuid.UUID, phone: str | None, today: date | None = None
+) -> CompletedStays:
+    """How many stays this caller has finished with this host, and when the latest one ended.
+
+    Matched on the caller's phone number only (never a name: this feeds a discount and a "welcome back"), scoped
+    to the host, and counted as distinct (check-in, check-out) pairs. One stay can sit in two places -- a
+    booked Lead and an imported calendar Booking, whose property names are spelled differently -- so counting
+    by dates is what keeps it from being counted twice. When in doubt this under-counts, which is the safe
+    side. Fails open to "no completed stays", like every lookup in this module."""
+    phone_key = _phone_key(phone) if phone else None
+    if phone_key is None or len(phone_key) < 10:
+        return CompletedStays()
+    today = today or today_ist()
+
+    # (check_in, check_out) -> property name (None when unknown); the key is what de-duplicates a stay.
+    stays: dict[tuple[date | None, date], str | None] = {}
+    for match in await find_bookings(db, host_id, phone=phone):
+        if match.matched_by == "phone" and match.check_out is not None and match.is_past(today):
+            stays.setdefault((match.check_in, match.check_out), match.property_name)
+    try:
+        for key in await _closed_lead_stays(db, host_id, phone_key, today):
+            stays.setdefault(key, None)
+    except Exception:
+        logger.exception("Closed-lead stay lookup failed for host_id=%s -- counting booked stays only", host_id)
+    if not stays:
+        return CompletedStays()
+    latest = max(stays, key=lambda key: key[1])
+    return CompletedStays(count=len(stays), last_check_out=latest[1], last_property_name=stays[latest])

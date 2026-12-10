@@ -1,7 +1,6 @@
 import uuid
 from datetime import date, datetime
 
-from app.models.faq_entry import FaqEntry
 from app.models.guest_profile import GuestProfile
 from app.models.lead import Lead
 from app.models.property import Property
@@ -53,7 +52,7 @@ def _property(**overrides) -> Property:
 
 
 def _guest(**overrides) -> GuestProfile:
-    defaults = dict(id=uuid.uuid4(), phone="+919999999999", total_stays=0)
+    defaults = dict(id=uuid.uuid4(), phone="+919999999999", call_count=0)
     defaults.update(overrides)
     return GuestProfile(**defaults)
 
@@ -264,33 +263,43 @@ def test_no_guest_profile_says_new_guest():
 
 
 def test_guest_profile_with_zero_stays_is_treated_as_new():
-    """A GuestProfile row that was JUST created for this call (total_stays
+    """A GuestProfile row that was JUST created for this call (call_count
     still 0, per call_service.get_or_create_guest_profile) is a first-time
     caller, not a returning one."""
-    guest = _guest(total_stays=0)
+    guest = _guest(call_count=0)
     prompt = build_system_prompt(_property(), guest, _user())
     assert "not in our guest records" in prompt
     assert "returning guest" not in prompt
 
 
 def test_returning_guest_included_with_name_but_no_stay_count_without_loyalty_policy():
-    guest = _guest(name="Priya", total_stays=3)
+    guest = _guest(name="Priya", call_count=3)
     prompt = build_system_prompt(_property(), guest, _user())
     assert "returning guest: Priya." in prompt
-    assert "past stay(s)" not in prompt
+    assert "stay(s) with this host" not in prompt
     assert "guest_loyalty" not in prompt.split("returning guest: Priya.")[1]
-    assert "Never bring up their past stays" in prompt
+    assert "Never bring up their past stays" not in prompt  # F4: replaced by the relationship block
+    assert "Relationship: they have called before" in prompt
 
 
 def test_returning_guest_stay_count_and_loyalty_hint_only_with_repeat_guest_discount():
-    guest = _guest(name="Priya", total_stays=3)
-    prompt = build_system_prompt(_property(), guest, _user(), repeat_guest_discount=True)
-    assert "They have 3 past stay(s) with this host" in prompt
+    guest = _guest(name="Priya", call_count=3)
+    prompt = build_system_prompt(_property(), guest, _user(), repeat_guest_discount=True, completed_stays=3)
+    assert "They have completed 3 stay(s) with this host" in prompt
     assert 'pass guest_loyalty="returning" to negotiate_rate' in prompt
 
 
+def test_calls_are_not_stays_so_three_calls_and_no_stay_get_no_loyalty_hint():
+    """C1: a guest who rang three times but has no completed stay (or one) must not be told they are a repeat guest."""
+    guest = _guest(name="Priya", call_count=3)
+    for stays in (0, 1):
+        prompt = build_system_prompt(_property(), guest, _user(), repeat_guest_discount=True, completed_stays=stays)
+        assert "stay(s) with this host" not in prompt
+        assert "guest_loyalty" not in prompt.split("returning guest: Priya.")[1]
+
+
 def test_returning_guest_includes_preferred_language_and_last_outcome():
-    guest = _guest(name="Priya", total_stays=2, preferred_language="Hinglish", last_outcome="hot")
+    guest = _guest(name="Priya", call_count=2, preferred_language="Hinglish", last_outcome="hot")
     prompt = build_system_prompt(_property(), guest, _user())
     assert "Prefers Hinglish." in prompt
     assert "Last call ended: hot." in prompt
@@ -299,7 +308,7 @@ def test_returning_guest_includes_preferred_language_and_last_outcome():
 def test_returning_guest_includes_last_conversation_summary():
     guest = _guest(
         name="Priya",
-        total_stays=2,
+        call_count=2,
         conversation_summaries=[
             {"summary": "Asked about parking at Villa Sunset, budget-conscious.", "lead_temperature": "warm"}
         ],
@@ -309,7 +318,7 @@ def test_returning_guest_includes_last_conversation_summary():
 
 
 def test_lead_agent_prompt_also_gets_guest_memory_section():
-    guest = _guest(name="Priya", total_stays=1)
+    guest = _guest(name="Priya", call_count=1)
     prompt = build_lead_system_prompt(_user(), [], guest)
     assert "returning guest: Priya." in prompt
 
@@ -362,36 +371,18 @@ def test_legacy_property_faq_not_inlined_but_indexed_as_facts():
     assert "Frequently asked questions" not in prompt
 
 
-def test_verified_faq_entries_not_inlined():
-    """Verified FaqEntry rows are served via search_faq (indexed as facts),
-    not inlined; the parameter is kept for call-site compatibility."""
-    host = _user()
-    prop = _property(faq=[{"question": "Is parking free?", "answer": "Yes, in the driveway."}])
-    entry = FaqEntry(
-        user_id=prop.user_id,
-        property_id=prop.id,
-        question="Is there a pool?",
-        answer="Yes, a private plunge pool.",
-        status="verified",
-    )
-    prompt = build_system_prompt(prop, None, host, verified_faq_entries=[entry])
-    assert "Is parking free?" not in prompt
-    assert "a private plunge pool" not in prompt
+def test_verified_faq_entries_are_not_a_prompt_input_at_all():
+    """Verified FaqEntry rows are served via search_faq (indexed as facts), never inlined -- so the prompt
+    builder no longer even accepts them (C3: the dead parameter and its per-call query are gone)."""
+    import inspect
+
+    assert "verified_faq_entries" not in inspect.signature(build_system_prompt).parameters
 
 
 def test_faq_section_omitted_when_no_legacy_or_verified_entries():
     host = _user()
-    prompt = build_system_prompt(_property(faq=[]), None, host, verified_faq_entries=[])
+    prompt = build_system_prompt(_property(faq=[]), None, host)
     assert "Frequently asked questions" not in prompt
-
-
-def test_verified_faq_entries_defaults_to_none_for_existing_call_sites():
-    """Every existing call site that doesn't pass verified_faq_entries= must
-    keep working."""
-    host = _user()
-    prop = _property(faq=[{"question": "Is parking free?", "answer": "Yes, in the driveway."}])
-    prompt = build_system_prompt(prop, None, host)
-    assert "Current property" in prompt
 
 
 def test_property_usp_omitted_from_lead_agent_portfolio_listing():
@@ -699,13 +690,13 @@ def test_guest_memory_says_not_to_reask_a_known_returning_guests_name():
     # correctly recalled from Guest Memory was still asked for their phone
     # number again mid-call -- extend the same "don't re-ask" guarantee
     # explicitly to a known name, not just implied by stating it once.
-    guest = _guest(name="Deepika", total_stays=2)
+    guest = _guest(name="Deepika", call_count=2)
     prompt = build_system_prompt(_property(), guest, _user())
     assert "You already know their name is Deepika -- use it naturally, never ask for it again." in prompt
 
 
 def test_guest_memory_omits_reask_line_when_name_unknown():
-    guest = _guest(name=None, total_stays=2)
+    guest = _guest(name=None, call_count=2)
     prompt = build_system_prompt(_property(), guest, _user())
     assert "never ask for it again" not in prompt
 
@@ -1178,13 +1169,13 @@ def test_lead_prompt_no_locations_section_without_properties():
 def test_lead_agent_greets_a_returning_guest_by_name_by_default():
     host = _user(name="Spacez", agent_first_message=None)
 
-    msg = lead_first_message_for(host, _guest(name="Asha Rao", total_stays=1))
+    msg = lead_first_message_for(host, _guest(name="Asha Rao", call_count=1))
 
     assert msg.startswith("Hi Asha Rao!") and "Spacez" in msg
 
 
 def test_lead_agent_greets_a_caller_whose_name_is_saved_even_with_no_stay_yet():
-    msg = lead_first_message_for(_user(agent_first_message=None), _guest(name="Asha Rao", total_stays=0))
+    msg = lead_first_message_for(_user(agent_first_message=None), _guest(name="Asha Rao", call_count=0))
 
     assert msg.startswith("Hi Asha Rao!")
 
@@ -1221,7 +1212,7 @@ def test_the_property_agent_still_greets_by_name_without_a_host_template():
 
 
 def test_a_saved_name_with_no_stay_tells_the_model_not_to_ask_for_it_again():
-    prompt = build_lead_system_prompt(_user(), [], _guest(name="Asha Rao", total_stays=0))
+    prompt = build_lead_system_prompt(_user(), [], _guest(name="Asha Rao", call_count=0))
 
     assert "not in our guest records" in prompt and "name on file: Asha Rao" in prompt and "never ask for it again" in prompt
 

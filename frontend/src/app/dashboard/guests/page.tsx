@@ -50,7 +50,7 @@ export default function GuestsPage() {
                   <TableRow>
                     <TableHead>Name</TableHead>
                     <TableHead>Phone</TableHead>
-                    <TableHead>Total stays</TableHead>
+                    <TableHead>Calls</TableHead>
                     <TableHead className="w-20" />
                   </TableRow>
                 </TableHeader>
@@ -74,7 +74,7 @@ export default function GuestsPage() {
                       <TableCell>
                         {isBrowserTestIdentity(guest.phone) ? <Badge variant="outline">Browser test</Badge> : guest.phone}
                       </TableCell>
-                      <TableCell className="tabular-nums">{guest.total_stays}</TableCell>
+                      <TableCell className="tabular-nums">{guest.call_count}</TableCell>
                       <TableCell>
                         <Button
                           variant="outline"

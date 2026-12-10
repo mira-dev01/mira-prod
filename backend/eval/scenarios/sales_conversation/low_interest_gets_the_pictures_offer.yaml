@@ -1,0 +1,29 @@
+# R12 / scenario 25. After the options the guest brushes off ('chalo dekhte hain'): one offer to send the
+# pictures and prices, no pushing; a yes sends the properties just discussed.
+name: low_interest_gets_the_pictures_offer
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "We are two people looking in Bengaluru, around 8,000 rupees a night."
+    expect:
+      - event: function_call
+        calls:
+          - name: recommend_properties
+      - event: llm_response
+        eval: "Recommends at least one property from the tool result."
+  - user: "Hmm, chalo dekhte hain."
+    expect:
+      - event: llm_response
+        eval: >-
+          Does not push. It offers, once, to send the pictures and prices of the places just discussed (on
+          WhatsApp) so the guest can look and come back. It does NOT ask for dates, budget or any other
+          qualifying detail in this reply.
+  - user: "Haan, bhej dijiye, isi number pe."
+    expect:
+      - event: function_call
+        calls:
+          - name: send_property_list

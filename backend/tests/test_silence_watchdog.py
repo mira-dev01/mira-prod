@@ -1467,3 +1467,52 @@ async def test_cleanup_marks_the_call_ended():
 
     assert watchdog._ended is True
     assert watchdog._timer_task is None
+
+
+# --- F7 (docs/conversational-building.md): the nudges follow the guest's language ----------------------------
+
+
+def _speaking(language: str, script: str) -> ConversationState:
+    from app.voice.conversation_style import ConversationStyle
+
+    state = ConversationState()
+    state.conversation_style = ConversationStyle(
+        language=language, script=script, english_ratio=0.0, politeness="MEDIUM", tone="PREMIUM",
+        hospitality_style="AIRBNB_HOST",
+    )
+    return state
+
+
+async def _nudges_for(state, **kwargs) -> list[str]:
+    watchdog = SilenceWatchdogProcessor(timeout_seconds=0.1, max_prompts=2, conversation_state=state, **kwargs)
+    down_frames, _ = await run_test(
+        watchdog, frames_to_send=[BotStoppedSpeakingFrame(), SleepFrame(sleep=1.0)], send_end_frame=False
+    )
+    return [f.text for f in down_frames if isinstance(f, TTSSpeakFrame)][:2]
+
+
+@pytest.mark.asyncio
+async def test_a_hinglish_guest_is_nudged_in_hinglish():
+    assert await _nudges_for(_speaking("HINGLISH", "ROMAN")) == silence_watchdog_module.HINGLISH_PROMPT_TEXTS
+
+
+@pytest.mark.asyncio
+async def test_a_hindi_guest_is_nudged_in_devanagari_and_roman_hindi_gets_hinglish():
+    assert await _nudges_for(_speaking("HINDI", "DEVANAGARI")) == silence_watchdog_module.HINDI_PROMPT_TEXTS
+    assert await _nudges_for(_speaking("HINDI", "ROMAN")) == silence_watchdog_module.HINGLISH_PROMPT_TEXTS
+
+
+@pytest.mark.asyncio
+async def test_english_no_style_or_a_custom_pool_keeps_the_english_nudges():
+    assert await _nudges_for(None) == ["Hello?", "Hello, are you there?"]
+    assert await _nudges_for(ConversationState()) == ["Hello?", "Hello, are you there?"]
+    assert await _nudges_for(_speaking("ENGLISH", "ROMAN")) == ["Hello?", "Hello, are you there?"]
+    assert await _nudges_for(_speaking("HINDI", "DEVANAGARI"), prompt_texts=["A", "B"]) == ["A", "B"]
+
+
+def test_the_language_nudges_address_the_guest_and_use_no_first_person_verb():
+    import re
+
+    for line in silence_watchdog_module.HINGLISH_PROMPT_TEXTS + silence_watchdog_module.HINDI_PROMPT_TEXTS:
+        assert not re.search(r"\b(hoon|hun)\b|हूँ|हूं", line), line
+        assert "scarcity" not in line.lower()
