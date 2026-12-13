@@ -139,7 +139,7 @@ _background_tasks = _background.tasks
 _spawn_background_task = _background.spawn
 
 
-async def _hangup_exotel_call(exotel_call_id: str) -> None:
+async def _hangup_exotel_call(exotel_call_id: str, trigger: str | None = None) -> None:
     """The one place that calls exotel_client.hangup_call from this module --
     shared by on_pipeline_finished (normal end-of-call) and _run_pipeline's
     own finally block (construction-failure safety net, see its call site's
@@ -151,7 +151,7 @@ async def _hangup_exotel_call(exotel_call_id: str) -> None:
     idempotency guard makes a second call here a same-process no-op, not a
     second real HTTP request."""
     try:
-        await exotel_client.hangup_call(exotel_call_id)
+        await exotel_client.hangup_call(exotel_call_id, trigger=trigger)
         logger.info("call_terminated call_id=%s", exotel_call_id)
     except Exception:
         logger.exception("Failed to hang up Exotel call %s", exotel_call_id)
@@ -1242,7 +1242,7 @@ async def _run_pipeline(
             # from this finally block's routine, idempotent no-op on every
             # ordinary successful call.
             logger.info("call_hangup_finally_block_requested call_id=%s", exotel_call_id)
-            _spawn_background_task(_hangup_exotel_call(exotel_call_id))
+            _spawn_background_task(_hangup_exotel_call(exotel_call_id, trigger="finally_safety_net"))
         elif handoff_outcome.is_host_handoff:
             logger.info("call_hangup_finally_block_skipped_for_host_handoff call_id=%s", exotel_call_id)
 
@@ -1778,7 +1778,7 @@ async def _run_pipeline_inner(
     # remainder of that one response (same accepted tradeoff
     # repetition_guard.py already uses). See app/voice/response_shape_guard.py
     # for the full mechanism and why it stays one processor, not split.
-    response_shape_guard = ResponseShapeValidatorProcessor(conversation_quality)
+    response_shape_guard = ResponseShapeValidatorProcessor(conversation_quality, conversation_state)
 
     async with aiohttp.ClientSession() as http_session:
         tts = EvalPassthrough(name="EvalTTS") if eval_mode else SarvamTTSService(
@@ -2084,7 +2084,7 @@ async def _run_pipeline_inner(
                 handoff_outcome.is_host_handoff = is_host_handoff
             if exotel_call_id and not is_host_handoff:
                 logger.info("call_hangup_requested call_id=%s", exotel_call_id)
-                _spawn_background_task(_hangup_exotel_call(exotel_call_id))
+                _spawn_background_task(_hangup_exotel_call(exotel_call_id, trigger="pipeline_finished"))
             elif is_host_handoff:
                 logger.info(
                     "call_hangup_skipped_for_host_handoff call_id=%s call_session_id=%s",

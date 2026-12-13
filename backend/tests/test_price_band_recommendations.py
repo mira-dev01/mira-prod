@@ -237,12 +237,13 @@ async def test_no_teaser_when_nothing_real_exists_one_tier_up(db_session, test_u
     assert result.upsell is None and "STEEPER OPTION" not in render_recommendation_text(result)
 
 
-async def test_at_most_two_options_are_spoken_even_when_four_sit_in_the_band(db_session, test_user):
+async def test_every_option_in_the_band_is_spoken_not_just_two(db_session, test_user):
     await _with_amenities(db_session, test_user, [(f"Room {i}", 2000 + i * 50, ["WiFi"], False) for i in range(4)])
     result = await orchestrator.recommend_properties(
         db_session, RecommendPropertiesArgs(price_intent="cheap", nights=1), test_user.id
     )
-    assert len(result.options) == 2 and result.price_band.in_band == 4
+    assert len(result.options) == 4 and result.price_band.in_band == 4
+    assert result.presentation == "list"
 
 
 async def test_a_stated_budget_keeps_its_own_over_budget_steeper_option(db_session, test_user):

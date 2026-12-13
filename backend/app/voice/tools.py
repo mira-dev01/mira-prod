@@ -870,7 +870,8 @@ def build_voice_tools(
             )
             return
         ids = list(property_ids or [])
-        shown_ids = [str(o.get("property_id")) for o in state.recommendations_shown if o.get("property_id")]
+        # "The properties you recommended" = the ones named to the guest (a tier overview names only a few).
+        shown_ids = [str(o.get("property_id")) for o in state.named_recommendations() if o.get("property_id")]
         if state.handoff_offered and ids:
             # After the "send you the pictures and prices" offer (S4) only what was actually discussed goes out.
             ids = [i for i in ids if i in shown_ids]
@@ -885,7 +886,7 @@ def build_voice_tools(
             except ValidationError as exc:
                 result = ToolOutcome.invalid_arguments(exc)
             if sent and state.handoff_offered:
-                await _tag_warm_followup(db, [o["name"] for o in state.recommendations_shown if o.get("name")])
+                await _tag_warm_followup(db, [o["name"] for o in state.named_recommendations() if o.get("name")])
         await params.result_callback(result)
 
     @tool()
@@ -1603,6 +1604,11 @@ def build_voice_tools(
         # shown -- a clarification or zero-match result must not wipe the
         # earlier recommendations ("something cheaper" is relative to them).
         if shown_cards:
+            # Every returned option is remembered (so send_photos / get_pricing / "cheaper than shown" can use
+            # any of them), but in a tier overview only the first few per tier are NAMED aloud: name_aloud says
+            # which ones the reply is expected to speak (response_shape_guard's options_not_spoken check).
+            tier_option_ids = {card.property_id for card in structured_result.options}
+            named_aloud = structured_result.names_expected_aloud()
             state.record_recommendations(
                 [
                     {
@@ -1611,6 +1617,7 @@ def build_voice_tools(
                         "price": card.applicable_nightly_rate,
                         "guests": card.max_guests,
                         "offer_percent": card.stay_price.offer_percent if card.stay_price is not None else 0.0,
+                        "name_aloud": card.property_id not in tier_option_ids or card.property_id in named_aloud,
                     }
                     for card in shown_cards
                 ]

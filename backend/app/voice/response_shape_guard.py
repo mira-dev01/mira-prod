@@ -67,12 +67,21 @@ import re
 
 from loguru import logger
 
-from pipecat.frames.frames import Frame, LLMFullResponseEndFrame, LLMFullResponseStartFrame, LLMTextFrame
+from pipecat.frames.frames import (
+    Frame,
+    FunctionCallsStartedFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
+)
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from app.services.property.pitch_formatter import CONFIDENCE_INTROS
+from app.utils.diag_log import text_field
 from app.voice.conversation_quality import ConversationQuality, ValidationResult
+from app.voice.conversation_state import ConversationState
 from app.voice.escalation_phrase_guard import SAFE_REPLACEMENT_TEXT
+from app.voice.repetition_guard import CUT_METADATA_KEY
 
 _GREETING_RE = re.compile(r"\b(hi|hello|namaste|hey)\b[!,. ]", re.IGNORECASE)
 
@@ -105,6 +114,11 @@ _DANGLING_TRAILING_WORDS = {
     "and", "but", "or", "the", "a", "an",
     "aur", "lekin", "ya", "toh", "ke", "ki", "ka",
 }
+
+# When RepetitionGuardProcessor cut this response upstream, an unfinished
+# trailing piece shorter than this is the stray start of a sentence that never
+# arrived (the live "The", session 99cef32b) -- never spoken.
+_MIN_FRAGMENT_WORDS_AFTER_UPSTREAM_CUT = 3
 
 
 def count_questions(text: str) -> int:
@@ -258,11 +272,22 @@ class ResponseShapeValidatorProcessor(FrameProcessor):
     complete forwarded text -- see module docstring for why it can't be
     checked incrementally. Sits last in the guard chain (before tts)."""
 
-    def __init__(self, quality: ConversationQuality | None = None):
+    def __init__(self, quality: ConversationQuality | None = None, conversation_state: ConversationState | None = None):
         super().__init__()
         self._quality = quality
+        # Only read for the log-only "options_not_spoken" check (see
+        # _check_options_spoken); optional so every other call site is unchanged.
+        self._state = conversation_state
+        # Armed by a recommend_properties call, checked (and disarmed) at the end
+        # of the first reply that has text. Survives LLMFullResponseStartFrame on
+        # purpose: the reply that speaks the options is a LATER response.
+        self._options_check_armed = False
+        self._shown_at_arm: list | None = None
         self._sentence_buffer = ""
         self._forwarded_text = ""
+        # What was actually handed on, whitespace included. _forwarded_text (the violation checks' input) has
+        # always been the bare sentences concatenated; this one is for the final-text log and the options check.
+        self._spoken = ""
         # Whitespace that trailed the LAST successfully-forwarded sentence,
         # held back until the NEXT sentence also passes its own check (see
         # _consume's own comment) -- never forwarded on its own, never
@@ -277,9 +302,17 @@ class ResponseShapeValidatorProcessor(FrameProcessor):
         if isinstance(frame, LLMFullResponseStartFrame):
             self._sentence_buffer = ""
             self._forwarded_text = ""
+            self._spoken = ""
             self._pending_separator = ""
             self._cutting = False
             self._turn_index += 1
+            await self.push_frame(frame, direction)
+            return
+
+        if isinstance(frame, FunctionCallsStartedFrame):
+            if self._state is not None and any(fc.function_name == "recommend_properties" for fc in frame.function_calls):
+                self._options_check_armed = True
+                self._shown_at_arm = self._state.recommendations_shown
             await self.push_frame(frame, direction)
             return
 
@@ -294,6 +327,7 @@ class ResponseShapeValidatorProcessor(FrameProcessor):
             return
 
         if isinstance(frame, LLMFullResponseEndFrame):
+            upstream_cut = bool(frame.metadata.get(CUT_METADATA_KEY))
             if not self._cutting and self._sentence_buffer.strip():
                 # A final, incomplete-looking fragment with no more text
                 # coming -- flush it (with any still-pending separator
@@ -301,24 +335,79 @@ class ResponseShapeValidatorProcessor(FrameProcessor):
                 # rest of the response), then run the one check that's
                 # only meaningful now that the response is truly complete.
                 final_fragment = self._pending_separator + self._sentence_buffer
-                if ends_mid_clause(self._forwarded_text + final_fragment):
+                if upstream_cut and len(final_fragment.split()) < _MIN_FRAGMENT_WORDS_AFTER_UPSTREAM_CUT:
+                    # RepetitionGuardProcessor cut this response and what is
+                    # left is a stub of a sentence that will never finish.
                     logger.warning(
-                        "ResponseShapeValidatorProcessor: response ends mid-clause -- "
-                        "flushing the trailing fragment as-is (never silently dropped)"
+                        "ResponseShapeValidatorProcessor: dropping a sub-{}-word trailing fragment left by an "
+                        "upstream cut -- fragment={}",
+                        _MIN_FRAGMENT_WORDS_AFTER_UPSTREAM_CUT,
+                        text_field(final_fragment),
                     )
-                await self.push_frame(LLMTextFrame(final_fragment))
-                self._forwarded_text += final_fragment
-                self._sentence_buffer = ""
-                self._pending_separator = ""
+                    self._sentence_buffer = ""
+                    self._pending_separator = ""
+                else:
+                    if ends_mid_clause(self._forwarded_text + final_fragment):
+                        logger.warning(
+                            "ResponseShapeValidatorProcessor: response ends mid-clause -- "
+                            "flushing the trailing fragment as-is (never silently dropped)"
+                        )
+                    await self.push_frame(LLMTextFrame(final_fragment))
+                    self._spoken += final_fragment
+                    self._forwarded_text += final_fragment
+                    self._sentence_buffer = ""
+                    self._pending_separator = ""
             elif not self._cutting and self._forwarded_text and ends_mid_clause(self._forwarded_text):
                 logger.warning(
                     "ResponseShapeValidatorProcessor: response ends mid-clause"
                 )
+            self._log_final_text(upstream_cut)
+            self._check_options_spoken()
             self._cutting = False
             await self.push_frame(frame, direction)
             return
 
         await self.push_frame(frame, direction)
+
+    def _log_final_text(self, upstream_cut: bool) -> None:
+        """The text this response handed to TTS -- the one place the spoken text is known for certain."""
+        logger.info(
+            "response_shape_final_text words={} upstream_cut={} shape_cut={} text={}",
+            len(self._spoken.split()),
+            upstream_cut,
+            self._cutting,
+            text_field(self._spoken, 300),
+        )
+
+    def _check_options_spoken(self) -> None:
+        """LOG ONLY. After a turn that called recommend_properties, every property the tool returned should have
+        been named in what was actually spoken that turn -- except in a tier overview (more than 10 options), where
+        only the first few per tier are meant to be named (name_aloud); log the expected names that were not.
+        Evaluated at the end of the first reply that has text after the call (a tool-call-only response leaves
+        the check armed)."""
+        if not self._options_check_armed or self._state is None or not self._spoken.strip():
+            return
+        shown = self._state.recommendations_shown
+        if shown is self._shown_at_arm:
+            # The tool has not stored anything yet (a line spoken before the call finished), or the search stored
+            # nothing new (no match / a clarification). Stay armed: the reply that speaks the options comes later,
+            # and the next recommend_properties call re-arms with a fresh snapshot, so this can never go stale.
+            return
+        self._options_check_armed = False
+        spoken = self._spoken.lower()
+        names = [str(option.get("name") or "") for option in shown]
+        # Every returned name is expected, except in a tier overview where only the first few per tier are named
+        # aloud on purpose (name_aloud False = returned for follow-ups, deliberately not read out).
+        expected = [str(option.get("name") or "") for option in shown if option.get("name_aloud", True)]
+        missing = [name for name in expected if name and name.lower() not in spoken]
+        if missing:
+            logger.warning(
+                "options_not_spoken missing={} expected={} returned={} spoken_words={}",
+                missing,
+                len(expected),
+                names,
+                len(self._spoken.split()),
+            )
 
     async def _consume(self, text: str, direction: FrameDirection) -> None:
         self._sentence_buffer += text
@@ -374,5 +463,6 @@ class ResponseShapeValidatorProcessor(FrameProcessor):
             # immediately" version sent the separator BEFORE knowing
             # whether the next sentence would violate).
             await self.push_frame(LLMTextFrame(self._pending_separator + sentence), direction)
+            self._spoken += self._pending_separator + sentence
             self._forwarded_text = candidate_text
             self._pending_separator = trailing_sep

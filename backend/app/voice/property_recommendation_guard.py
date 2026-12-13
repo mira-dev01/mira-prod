@@ -128,6 +128,8 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from app.services.amenity_taxonomy import _AMENITY_SYNONYMS, canonicalize_amenity
+from app.services.property.price_tiers import OVERVIEW_NAMES_PER_TIER
+from app.services.property.price_tiers import spoken_range as spoken_price_range
 from app.services.property.pitch_formatter import RecommendationResult
 from app.utils.spoken_dates import dates_in_ranges, spoken_range, unverified_dates
 
@@ -293,6 +295,34 @@ def _fallback_recommendation_text(options: list[dict]) -> str:
     return intro + "; ".join(lines) + ". Which one sounds interesting?"
 
 
+def _fallback_tier_text(result: RecommendationResult) -> str:
+    """The guaranteed-correct reply for a LONG list (more than a plain list): the price tiers the code computed,
+    with their real ranges and names -- never one sentence per property, never a 20-name readout. Only used when
+    the model's reply failed a fidelity check, so it is built purely from the structured result."""
+    by_id = {card.property_id: card.spoken_name for card in result.options}
+    overview = result.presentation == "overview"
+    clauses = []
+    for tier in result.tiers:
+        keys = tier.keys[:OVERVIEW_NAMES_PER_TIER] if overview else tier.keys
+        names = [by_id[key] for key in keys]
+        listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+        if overview:
+            noun = "property" if tier.count == 1 else "properties"
+            clauses.append(f"{tier.count} {noun} {spoken_price_range(tier.low, tier.high)} a night, such as {listed}")
+        else:
+            clauses.append(f"{listed}, {spoken_price_range(tier.low, tier.high)} a night")
+    if len(clauses) == 1:
+        body = clauses[0]
+    else:
+        body = "; ".join(clauses[:-1]) + "; and " + clauses[-1]
+    if overview:
+        return (
+            f"I found {len(result.options)} places that could work, in a few price ranges: {body}. "
+            "To narrow it down, what budget do you have in mind?"
+        )
+    return f"I found {len(result.options)} places that could work: {body}. Would you like to hear more about any of them?"
+
+
 def _fallback_price_text(property_name: str, total: float) -> str:
     return f"That comes to ₹{total:,.0f} total for {property_name}."
 
@@ -417,6 +447,9 @@ class PropertyRecommendationGuardProcessor(FrameProcessor):
         super().__init__()
         self._armed_tool: str | None = None
         self._pending_options: list[dict] = []
+        # The tier-based fallback reply, built at record time for a LONG list (see _fallback_tier_text); "" for a
+        # plain list, whose fallback is _fallback_recommendation_text.
+        self._pending_tier_fallback = ""
         self._pending_partial_facts: list[dict] = []
         self._pending_price_fact: dict | None = None
         self._pending_availability_fact: dict | None = None
@@ -434,6 +467,7 @@ class PropertyRecommendationGuardProcessor(FrameProcessor):
                 {"name": card.spoken_name, "price": card.nightly_rate, "guests": card.max_guests}
                 for card in result.options
             ]
+            self._pending_tier_fallback = _fallback_tier_text(result) if result.presentation != "list" else ""
             # Availability-first recommendations, Implementation 5:
             # conflicting_bookings is ISO-formatted, so the omission-repair
             # text below matches _format_partial_availability_line's own
@@ -524,6 +558,8 @@ class PropertyRecommendationGuardProcessor(FrameProcessor):
 
             armed_tool = self._armed_tool
             options = self._pending_options
+            tier_fallback = self._pending_tier_fallback
+            self._pending_tier_fallback = ""
             partial_facts = self._pending_partial_facts
             price_fact = self._pending_price_fact
             availability_fact = self._pending_availability_fact
@@ -673,14 +709,20 @@ class PropertyRecommendationGuardProcessor(FrameProcessor):
                     sentence = tail[:sentence_end]
                     match = _SLEEPS_N_RE.search(sentence)
                     if match and int(match.group(1)) != o["guests"]:
-                        capacity_violation = True
-                        break
+                        # A merged sentence ("Wisteria Way, Nirvi and Sun View all sleep 20") names several
+                        # properties before one number: the number is right if it is ANY of theirs.
+                        start = max((text.rfind(c, 0, idx) for c in ".!?"), default=-1) + 1
+                        whole = text[start : idx + sentence_end].lower()
+                        shared = {x["guests"] for x in options if x["name"].lower() in whole}
+                        if int(match.group(1)) not in shared:
+                            capacity_violation = True
+                            break
                 if capacity_violation:
                     logger.warning(
                         "PropertyRecommendationGuardProcessor: overriding reply -- stated guest-count "
                         "didn't match a named property's real max_guests"
                     )
-                    text = _fallback_recommendation_text(options)
+                    text = tier_fallback or _fallback_recommendation_text(options)
 
                 named = any(o["name"].lower() in text.lower() for o in options)
                 if not named:
@@ -688,7 +730,7 @@ class PropertyRecommendationGuardProcessor(FrameProcessor):
                         "PropertyRecommendationGuardProcessor: overriding reply -- did not name any of "
                         "the properties recommend_properties actually returned"
                     )
-                    text = _fallback_recommendation_text(options)
+                    text = tier_fallback or _fallback_recommendation_text(options)
 
             if armed_tool == "recommend_properties" and partial_facts:
                 # Availability-first recommendations, Implementation 5. Only

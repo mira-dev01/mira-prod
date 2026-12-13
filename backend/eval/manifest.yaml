@@ -18,5 +18,6 @@ suite:
       - scenarios/sales_conversation/cheap_stay_stays_in_one_band.yaml
       - scenarios/sales_conversation/around_figure_gives_options_near_it.yaml
       - scenarios/sales_conversation/low_interest_gets_the_pictures_offer.yaml
+      - scenarios/sales_conversation/every_option_is_offered_in_price_tiers.yaml
       - scenarios/sales_conversation/keen_guest_is_not_offered_the_handoff.yaml
       - scenarios/sales_conversation/misheard_city_is_asked_not_denied.yaml

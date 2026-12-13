@@ -882,3 +882,144 @@ async def test_recommend_properties_multiple_options_each_with_own_correct_capac
 
     text = "".join(f.text for f in down_frames if isinstance(f, LLMTextFrame))
     assert text == text_in
+
+
+# --- 2026-12-13: every property is offered; names and prices from every tier must pass ---
+
+_EIGHT = [
+    ("Wisteria Way", 32330, 20), ("Nirvi", 38160, 35), ("Sun View", 38160, 35), ("Ohana Escapes", 39220, 20),
+    ("Pearl White", 40280, 30), ("Turf Villa", 49820, 35), ("Casa White", 72080, 45), ("Younity Villa", 84800, 45),
+]
+_TIERED_REPLY = (
+    "On the lower end we have Wisteria Way, Nirvi and Sun View, around 32,000 to 38,000 a night. "
+    "Slightly higher, Ohana Escapes, Pearl White and Turf Villa, around 39,000 to 50,000. "
+    "And at the higher end, Casa White and Younity Villa, from about 72,000. "
+    "Would you like me to describe any of them, or narrow by budget?"
+)
+
+
+def _eight_result() -> RecommendationResult:
+    return RecommendationResult(options=[_card(n, price=p, guests=g) for n, p, g in _EIGHT])
+
+
+def _twenty_result() -> RecommendationResult:
+    return RecommendationResult(options=[_card(f"Villa {i:02d}", price=19000 + 3000 * i, guests=20) for i in range(20)])
+
+
+def _spoken(down_frames) -> str:
+    return "".join(f.text for f in down_frames if isinstance(f, LLMTextFrame))
+
+
+@pytest.mark.asyncio
+async def test_a_tiered_reply_naming_every_tier_passes_untouched():
+    guard = PropertyRecommendationGuardProcessor()
+    guard.record_tool_result("recommend_properties", _eight_result())
+
+    down_frames, _ = await run_test(
+        guard, frames_to_send=[_call_started("recommend_properties")] + _response(_TIERED_REPLY)
+    )
+
+    assert _spoken(down_frames) == _TIERED_REPLY
+
+
+@pytest.mark.asyncio
+async def test_a_merged_same_price_sentence_passes_untouched():
+    reply = (
+        "Wisteria Way is 32,330 a night for up to 20 guests. Nirvi and Sun View are both 38,160 a night for up to "
+        "35 guests; Nirvi has the private pool, Sun View has the bathtub. Which would you like to hear more about?"
+    )
+    guard = PropertyRecommendationGuardProcessor()
+    guard.record_tool_result("recommend_properties", RecommendationResult(options=_eight_result().options[:3]))
+
+    down_frames, _ = await run_test(guard, frames_to_send=[_call_started("recommend_properties")] + _response(reply))
+
+    assert _spoken(down_frames) == reply
+
+
+@pytest.mark.asyncio
+async def test_property_ids_are_still_stripped_from_a_tiered_reply():
+    leaked = _TIERED_REPLY.replace(
+        "Sun View,", "Sun View (property_id: 48c687d2-7be8-435c-951c-080d5bab0314),", 1
+    )
+    guard = PropertyRecommendationGuardProcessor()
+    guard.record_tool_result("recommend_properties", _eight_result())
+
+    down_frames, _ = await run_test(guard, frames_to_send=[_call_started("recommend_properties")] + _response(leaked))
+
+    text = _spoken(down_frames)
+    assert "48c687d2" not in text and "property_id" not in text.lower()
+    assert "Younity Villa" in text
+
+
+@pytest.mark.asyncio
+async def test_an_unnamed_reply_after_a_tier_list_gets_the_tier_fallback_not_eight_sentences():
+    guard = PropertyRecommendationGuardProcessor()
+    guard.record_tool_result("recommend_properties", _eight_result())
+
+    down_frames, _ = await run_test(
+        guard, frames_to_send=[_call_started("recommend_properties")] + _response("Great choices. Which one sounds good?")
+    )
+
+    text = _spoken(down_frames)
+    assert text.startswith("I found 8 places that could work:")
+    assert "Wisteria Way, Nirvi and Sun View, about ₹32,000 to ₹38,000 a night" in text
+    assert "Casa White and Younity Villa, about ₹72,000 to ₹85,000 a night" in text
+    assert text.count("?") == 1
+
+
+@pytest.mark.asyncio
+async def test_an_unnamed_reply_after_an_overview_gets_the_overview_fallback_with_a_few_names():
+    guard = PropertyRecommendationGuardProcessor()
+    guard.record_tool_result("recommend_properties", _twenty_result())
+
+    down_frames, _ = await run_test(
+        guard, frames_to_send=[_call_started("recommend_properties")] + _response("Great choices. Which one sounds good?")
+    )
+
+    text = _spoken(down_frames)
+    assert text.startswith("I found 20 places that could work, in a few price ranges:")
+    assert text.count("?") == 1 and "budget" in text
+    assert "Villa 00, Villa 01 and Villa 02" in text
+    assert "Villa 19" not in text, "an overview never reads out the whole list"
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_capacity_for_a_property_in_a_tier_list_is_still_corrected():
+    reply = "Nirvi sleeps 12 guests and costs about 38,000 a night, and Sun View is the same. Which one do you prefer?"
+    guard = PropertyRecommendationGuardProcessor()
+    guard.record_tool_result("recommend_properties", _eight_result())
+
+    down_frames, _ = await run_test(guard, frames_to_send=[_call_started("recommend_properties")] + _response(reply))
+
+    assert _spoken(down_frames).startswith("I found 8 places that could work:")
+
+
+def test_every_tier_name_and_price_is_recorded_for_the_fidelity_checks():
+    guard = PropertyRecommendationGuardProcessor()
+    guard.record_tool_result("recommend_properties", _twenty_result())
+
+    assert len(guard._pending_options) == 20
+    assert guard._pending_options[-1] == {"name": "Villa 19", "price": 19000 + 3000 * 19, "guests": 20}
+    assert guard._pending_tier_fallback.startswith("I found 20 places")
+
+
+def test_a_short_list_keeps_the_plain_fallback():
+    guard = PropertyRecommendationGuardProcessor()
+    guard.record_tool_result("recommend_properties", _RESULT)
+    assert guard._pending_tier_fallback == ""
+
+
+@pytest.mark.asyncio
+async def test_a_merged_sentence_with_one_shared_capacity_is_not_flagged():
+    """Tier and same-price sentences name several properties before one number. It is right if it is any of
+    theirs, so the reply must reach the guest untouched."""
+    reply = "Wisteria Way, Nirvi and Sun View are all in the lower tier, and they sleep 35. Which one?"
+    guard = PropertyRecommendationGuardProcessor()
+    guard.record_tool_result(
+        "recommend_properties",
+        RecommendationResult(options=[_card("Wisteria Way", guests=20), _card("Nirvi", guests=35), _card("Sun View", guests=35)]),
+    )
+
+    down_frames, _ = await run_test(guard, frames_to_send=[_call_started("recommend_properties")] + _response(reply))
+
+    assert "".join(f.text for f in down_frames if isinstance(f, LLMTextFrame)) == reply

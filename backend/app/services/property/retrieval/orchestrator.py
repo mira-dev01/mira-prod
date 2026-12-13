@@ -35,16 +35,15 @@ from app.services.property.retrieval import context_builder, filter_builder, loc
 logger = logging.getLogger(__name__)
 
 _MIN_RESULTS_BEFORE_SEMANTIC_ENRICHMENT = 3
-_MAX_OPTIONS_SHOWN = 3
-# The combo path ("book two units together") shows up to 4 smaller units.
-_MAX_COMBO_UNITS_SHOWN = 4
-# A price band (R10/R11) speaks at most this many options together, then one teaser, then one question.
-_MAX_BANDED_OPTIONS = 2
-# Candidates priced for budget eligibility. Stage 1 narrows on non-price
-# constraints only, so this bounds pricing work for very large portfolios
-# (evaluate_stay_prices is 2 DB queries + cached-rate lookups, no live API
-# calls, so pricing a few dozen candidates stays in the tens of ms).
-_BUDGET_CANDIDATE_POOL = 50
+# Every property that qualifies is returned: there is no cap on the number of matches any more (it was 3, 4 on the
+# combo path and 2 inside a price band). How the list is SPOKEN -- plainly, in price tiers, or as a tier overview
+# -- is decided by price_tiers.py from the count. The only ceiling left is sql_search.MAX_CANDIDATES, a safety
+# bound on pricing work for a very large portfolio (evaluate_stay_prices is 2 DB queries + cached-rate lookups, no
+# live API calls, so pricing a few dozen candidates stays in the tens of ms).
+_CANDIDATE_CEILING = sql_search.MAX_CANDIDATES
+# Near-budget alternatives (just over, or just under a range) are NOT matches: they only fill a short list. This is
+# the list length they top it up to -- the old "3" -- and it never limits the real matches.
+_NEAR_BUDGET_FILL_TARGET = 3
 # Cities named when a guest's area has nothing: enough to offer a choice without reading out a long list.
 _MAX_AREAS_OFFERED = 15
 # Closest option at least this far (straight line) from the named place: say there is none in the place itself.
@@ -96,7 +95,7 @@ async def recommend_properties(
     only (filter_builder), then every candidate is priced with
     pricing_engine.evaluate_stay_prices (cached live rates, base_price, the
     host's automatic length-of-stay offer) and the budget is applied to that
-    applicable price before ranking is capped for display."""
+    applicable price; every property that fits is returned (there is no cap on the count)."""
     budget = args.budget_constraint(assume_per_night=budget_basis_assumed)
     if budget is not None and budget.clarification is not None:
         # Explicit budget semantics: the stated budget can't be turned into a
@@ -126,12 +125,19 @@ async def recommend_properties(
         base_stmt,
         args,
         amenity_weights,
-        # A party/event filter drops candidates after the query, so look at more than the cheapest few.
-        # A price intent ("cheap", "premium") needs the whole portfolio to find where the band sits.
-        candidate_pool=(
-            _BUDGET_CANDIDATE_POOL if (budget_active or args.price_intent or args.hosting_gathering or geo_ranked) else None
-        ),
+        # Every property that passes the filters is a candidate (a party/event filter drops some after the
+        # query; a price intent needs the whole portfolio to find where its band sits).
+        candidate_pool=_CANDIDATE_CEILING,
     )
+    candidates_truncated = len(sql_results) >= _CANDIDATE_CEILING
+    if candidates_truncated:
+        logger.warning(
+            "recommend_properties candidate ceiling hit: %d candidates fetched (ceiling %d) -- the list is the "
+            "lowest-priced %d, not the whole portfolio",
+            len(sql_results),
+            _CANDIDATE_CEILING,
+            _CANDIDATE_CEILING,
+        )
 
     partially_available: list[tuple[Property, list[tuple[date, date]]]] = []
     if check_in is not None and check_out is not None and sql_results:
@@ -251,18 +257,10 @@ async def recommend_properties(
         over_budget = [p for p in merged if not budget.fits(*_price(p))]
         merged = [p for p in merged if budget.fits(*_price(p))]
 
-    # Recommendation conversations ("Phase X"): diversify_leading_candidates
-    # rotates purely by price within a comparable-price band -- it has no
-    # awareness of is_premium/amenity-match ranking. sql_search.py already
-    # ran apply_premium_boost/apply_amenity_boost when more_premium_than_shown
-    # or required_amenities was set, and that order carries real meaning (the
-    # guest's own "more premium"/amenity request), not an arbitrary
-    # price-ascending tie among otherwise-equivalent options -- rotating it
-    # for variety would undo the exact boost the guest just asked for (e.g.
-    # a premium pick silently rotated to 2nd place because a cheaper,
-    # non-premium option happens to fall in the same price band). Same
-    # "skip diversification, this order already means something" reasoning
-    # as the combo_note branch below.
+    # Which options are spoken together. A guest who named a price level or one figure gets the options inside one
+    # tight band (_select_in_band); everyone else gets every qualifying property. The ranked order from
+    # sql_search / filter_builder (premium, amenity, distance and gathering boosts) is kept as the tie-break
+    # among equal prices; the spoken order itself is price, lowest first (set where the text is rendered).
     banded: list[Property] | None = None
     price_band: PriceBand | None = None
     band_plan = _band_plan(args, budget, combo_note)
@@ -270,42 +268,19 @@ async def recommend_properties(
         banded, price_band = _select_in_band(
             merged, stay_prices, budget, band_plan, resolved, city_named if geo_ranked else None, geo_ranked
         )
-    boost_ordering_active = bool(
-        args.more_premium_than_shown or args.required_amenities or args.hosting_gathering or geo_ranked
-    )
     if banded is not None and price_band is not None:
-        # The options already sit in one tight price band, in the order that means something (nearest the
-        # guest's figure, or cheapest / priciest first): no price-band rotation on top of it.
+        # Every option inside the one tight band is spoken (the old limit of two is gone).
         properties_to_show = banded
-    elif combo_note:
-        # sql_search deliberately over-fetches to 4 on this path (no single
-        # property sleeps the full group, so all 4 smaller units are worth
-        # showing for combining) -- capping to 3 here would silently drop
-        # one of the units the combo_note itself is telling the guest to
-        # consider pairing. Only cap the normal (non-combo) path to 3,
-        # matching sql_search's own primary-result limit. Diversity rotation
-        # (below) deliberately does NOT apply here -- this list's order
-        # already carries its own meaning (which units to pair up), not a
-        # ranked "pick one" recommendation.
-        properties_to_show = merged[:_MAX_COMBO_UNITS_SHOWN]
-    elif boost_ordering_active:
-        properties_to_show = merged[:_MAX_OPTIONS_SHOWN]
     else:
-        # Phase 2.5 (documentation/agent-conversation-improvement.md):
-        # rotate which property leads among a comparable-price band at the
-        # front of the list, seeded off call_session_id, before capping to
-        # 3 for display -- otherwise any two guests with similar-enough
-        # criteria get the exact same top-of-portfolio property every time
-        # (sql_search's own price-ascending order is deterministic and
-        # identical across different calls). Only reorders among options
-        # already within the comparable band; a clearly-best match is
-        # completely unaffected.
-        diversified = ranking.diversify_leading_candidates(merged, str(call_session_id) if call_session_id else None)
-        properties_to_show = diversified[:_MAX_OPTIONS_SHOWN]
+        # Every qualifying property is shown, so the old "rotate which one leads among comparable prices before
+        # taking the top 3" (ranking.diversify_leading_candidates, Phase 2.5) has nothing left to decide: nobody
+        # is left out, and the spoken order is price, lowest first (set where the text is rendered). The ranked order
+        # (premium / amenity / gathering / distance boosts) is kept as the tie-break among equal prices.
+        properties_to_show = merged
 
-    # Near-budget alternatives only fill otherwise-empty slots -- they never
-    # displace a real within-budget match.
-    near_budget_to_show = near_budget[: max(0, _MAX_OPTIONS_SHOWN - len(properties_to_show))]
+    # Near-budget alternatives only top up a short list -- they never displace a real within-budget match, and
+    # they are not matches themselves (so they are not counted against, or added to, the qualifying set).
+    near_budget_to_show = near_budget[: max(0, _NEAR_BUDGET_FILL_TARGET - len(properties_to_show))]
     if price_band is not None and properties_to_show:
         # The matches sit in one tight band on purpose; a slot the band left empty is NOT filled with a
         # "just over budget" alternative, which would put a far-off price back next to them.
@@ -353,6 +328,8 @@ async def recommend_properties(
         location_notes=_location_notes(geo, properties_to_show, resolved),
     )
     result.gathering_blocked = gathering_blocked
+    result.candidates_truncated = candidates_truncated
+    result.narrow_by = _narrowing_dimensions(args, budget)
     result.price_band = price_band if properties_to_show else None
     result.teaser_delta = teaser_delta if upsell is not None else 0.0
     result.party_size = args.num_guests
@@ -366,6 +343,19 @@ async def recommend_properties(
             if not await _suggest_places(db, result, args, host_user_id, resolved):
                 await _describe_missing_location(db, result, args, geo, host_user_id)
     return result
+
+
+def _narrowing_dimensions(args: RecommendPropertiesArgs, budget: BudgetConstraint | None) -> list[str]:
+    """What the ONE narrowing question may be about when too many properties fit to read out: the things the guest
+    has not already told us. "bedrooms" is never something they gave (it is not a search argument), so the list
+    is never empty."""
+    dimensions = []
+    if budget is None and not args.price_intent:
+        dimensions.append("budget")
+    dimensions.append("bedrooms")
+    if not args.required_amenities:
+        dimensions.append("amenities")
+    return dimensions
 
 
 async def _suggest_places(
@@ -692,7 +682,7 @@ def _select_in_band(
     city_named: str | None,
     geo_ranked: bool,
 ) -> tuple[list[Property] | None, PriceBand | None]:
-    """The (at most three) options to speak together, all inside one price band, and that band.
+    """Every option inside one price band (they are spoken together), and that band.
 
     When the guest named one of the host's areas or a city (S2), the options IN it lead and a nearby one
     only follows to fill a slot -- and only if it sits inside the same band, so a stay from the next area
@@ -713,7 +703,7 @@ def _select_in_band(
             in_area_ids = {p.id for p in merged if location_match.same_city(p.city, city_named)}
     if in_area_ids:
         inside = [p for p in inside if p.id in in_area_ids] + [p for p in inside if p.id not in in_area_ids]
-    return inside[:_MAX_BANDED_OPTIONS], band
+    return inside, band
 
 
 def _pick_teaser(

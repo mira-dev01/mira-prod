@@ -161,6 +161,9 @@ def build_recommendation_result(
         unreliable_price_ids = frozenset(p.id for p in properties if p.exact_airbnb_pricing)
         notes = comparison_notes(cards, unreliable_price_ids)
         cards = [dataclasses.replace(card, comparison_note=notes.get(card.property_id, "")) for card in cards]
+    # `options` keeps the RANKED order (premium / amenity / distance / gathering boosts). The spoken order is price,
+    # lowest first, and is applied where the text is rendered (RecommendationResult.ordered_options), with the
+    # ranked order as the tie-break among equal prices.
     return RecommendationResult(
         options=cards,
         combo_note=combo_note,

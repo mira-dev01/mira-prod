@@ -15,14 +15,18 @@ avoids a per-page-load embedding API call: the dashboard's gap list must
 never make a live external call just to render.
 """
 
+import asyncio
 import hashlib
 import logging
 import math
+import time
 
 from app.config import settings
 from app.integrations import redis_client
 from app.integrations import llm_clients
 from app.services import usage_meter
+from app.utils import background
+from app.utils.diag_log import key_tail
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +63,67 @@ def _embedding_cache_key(text: str) -> str:
     return f"embedding:{EMBEDDING_MODEL}:{digest}"
 
 
+def _error_fields(exc: Exception) -> tuple[str, str]:
+    """(http status or exception class, provider message capped at 300 characters) for a failed request."""
+    status = getattr(exc, "status_code", None)
+    body = getattr(exc, "body", None) or getattr(getattr(exc, "response", None), "text", None) or str(exc)
+    return str(status if status is not None else type(exc).__name__), " ".join(str(body).split())[:300]
+
+
+def log_config() -> None:
+    """One `emb.config` line at startup: which model and key the embedding path will use. Never logs the key itself."""
+    profile = llm_clients.EMBEDDING
+    logger.info(
+        "emb.config model=%s provider=openrouter key_present=%s key_tail=%s chat_fallback_model=%s timeout_s=%s retries=%s",
+        EMBEDDING_MODEL,
+        bool(settings.openrouter_api_key),
+        key_tail(settings.openrouter_api_key),
+        settings.openrouter_model,
+        profile.timeout_seconds,
+        profile.max_retries,
+    )
+
+
+async def probe(text: str = "ping") -> dict:
+    """One live embedding request that skips the cache and the usage meter -- the startup self-test and the 60 s
+    route warm-up (app.main). Never raises. Returns ok, status (HTTP code or exception class), dims, served_model,
+    ms and error."""
+    started = time.monotonic()
+    if not settings.openrouter_api_key:
+        return {"ok": False, "status": "no_key", "dims": 0, "served_model": None, "ms": 0, "error": "OPENROUTER_API_KEY is not set"}
+    try:
+        client = llm_clients.openrouter_client(llm_clients.EMBEDDING)
+        response = await client.embeddings.create(model=EMBEDDING_MODEL, input=text)
+        vector = response.data[0].embedding
+    except Exception as exc:
+        status, body = _error_fields(exc)
+        return {"ok": False, "status": status, "dims": 0, "served_model": None, "ms": round((time.monotonic() - started) * 1000), "error": body}
+    return {
+        "ok": True,
+        "status": "200",
+        "dims": len(vector),
+        "served_model": getattr(response, "model", None),
+        "ms": round((time.monotonic() - started) * 1000),
+        "error": None,
+    }
+
+
+async def selftest() -> dict:
+    """`probe()` plus its one `emb.selftest` log line. Expected: ok=True dims=1536 served_model~text-embedding-3-small;
+    a chat model name or another length here means the wrong model is behind the embedding route."""
+    result = await probe()
+    logger.info(
+        "emb.selftest ok=%s status=%s dims=%s served_model=%s ms=%s%s",
+        result["ok"],
+        result["status"],
+        result["dims"],
+        result["served_model"],
+        result["ms"],
+        f" error={result['error']!r}" if result["error"] else "",
+    )
+    return result
+
+
 async def get_embedding(text: str) -> list[float] | None:
     """Returns None (never raises) on any failure -- semantic dedup is a
     nice-to-have UX layer on top of the FAQ Learning Engine, which already
@@ -71,23 +136,49 @@ async def get_embedding(text: str) -> list[float] | None:
     network-bound request -- and, on the live search_faq path, the cold-route
     latency that request can add. A cache miss, a Redis outage or no REDIS_URL
     all just fall through to the live call (redis_client fails open); a failed
-    call is never cached."""
+    call is never cached.
+
+    Every outcome leaves one `emb.` log line (skipped / request / fail) with no
+    guest text in it."""
     if not settings.openrouter_api_key:
+        logger.info("emb.skipped reason=no_key")
         return None
+    started = time.monotonic()
     cache_key = _embedding_cache_key(text)
     cached = await redis_client.cache_get_json(cache_key)
     if cached is not None:
+        logger.info(
+            "emb.request cache=hit model=%s served_model=- dims=%s ms=%d",
+            EMBEDDING_MODEL, len(cached), (time.monotonic() - started) * 1000,
+        )
         return cached
     try:
         client = llm_clients.openrouter_client(llm_clients.EMBEDDING)
         response = await client.embeddings.create(model=EMBEDDING_MODEL, input=text)
         usage_meter.record_llm_response_usage("openrouter", response, model=EMBEDDING_MODEL, purpose="embedding")
         embedding = response.data[0].embedding
-    except Exception:
-        logger.exception("Embedding request failed for text=%r -- semantic dedup will skip this item", text[:80])
+    except Exception as exc:
+        status, body = _error_fields(exc)
+        logger.warning(
+            "emb.fail exc=%s http_status=%s body=%r ms=%d model=%s text_len=%d",
+            type(exc).__name__, status, body, (time.monotonic() - started) * 1000, EMBEDDING_MODEL, len(text or ""),
+        )
         return None
+    logger.info(
+        "emb.request cache=miss model=%s served_model=%s dims=%s ms=%d",
+        EMBEDDING_MODEL, getattr(response, "model", None) or "-", len(embedding), (time.monotonic() - started) * 1000,
+    )
     await redis_client.cache_set_json(cache_key, embedding, _EMBEDDING_CACHE_TTL_SECONDS)
     return embedding
+
+
+def start_embedding(text: str) -> "asyncio.Task[list[float] | None]":
+    """Starts `get_embedding(text)` as a detached task and returns it. A live-call caller waits on
+    `asyncio.shield(task)` with its own deadline: when the deadline passes only the WAIT is cancelled, the request
+    finishes in the background, and its vector reaches the Redis cache -- so the guest's next identical question is
+    answered from cache instead of timing out again. (A plain `wait_for(get_embedding(...))` cancels the request,
+    so a cold route would never get warmed by the attempt that found it cold.)"""
+    return background.spawn(get_embedding(text), name="query_embedding")
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:

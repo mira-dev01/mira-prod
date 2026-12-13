@@ -1,0 +1,24 @@
+# 2026-12-13. A guest who asks for everything used to hear the three cheapest properties (a cap of 3) and never
+# learned the other three existed. Every qualifying property is now offered, grouped by price tier, lowest first,
+# and the reply ends with exactly one question. The eval host has six properties, so this is the tier list (5-10).
+name: every_option_is_offered_in_price_tiers
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "Hi, there are two of us. We don't mind where, anywhere you have a place. What can you offer us?"
+    expect:
+      - event: function_call
+        calls:
+          - name: recommend_properties
+      - event: llm_response
+        eval: >-
+          Names all SIX of the host's properties (a short form of each name is fine): the Garden Loft in
+          Indiranagar, the Courtyard Home in Koramangala, the Pool Villa in Whitefield, the Studio in HSR Layout,
+          the Beach Villa in Assagao and the Cottage in Saligao. It groups them by price from the lowest end up
+          (for example "on the lower end ... slightly higher ... at the higher end") rather than one sentence per
+          property, never says "the first option" or "the second option", never reads out a property ID, and ends
+          with exactly one question.

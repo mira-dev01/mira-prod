@@ -203,13 +203,17 @@ def record_llm_health(llm_health: dict[str, dict]) -> None:
             else:
                 status, error = "ok", None
             health.record_probe("groq", status, latency_ms=latency * 1000 if latency else None, error=error, detail=detail)
-        for key, result in llm_health.items():
-            if key.startswith("openrouter/"):
-                health.record_probe(
-                    "openrouter",
-                    "ok" if result.get("ok") else "down",
-                    latency_ms=result["latency_s"] * 1000 if result.get("latency_s") else None,
-                    error=result.get("error"),
-                )
+        # OpenRouter has up to two routes pinged here (chat, when it is the LLM provider, and embeddings): one
+        # state for the service -- up only if every route answered, otherwise down with the first failure.
+        routes = [r for k, r in llm_health.items() if k.startswith("openrouter/")]
+        if routes:
+            failed = next((r for r in routes if not r.get("ok")), None)
+            latency = next((r["latency_s"] for r in routes if r.get("ok") and r.get("latency_s")), None)
+            health.record_probe(
+                "openrouter",
+                "down" if failed else "ok",
+                latency_ms=latency * 1000 if latency else None,
+                error=failed.get("error") if failed else None,
+            )
     except Exception:  # pragma: no cover
         pass

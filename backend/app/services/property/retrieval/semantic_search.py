@@ -50,7 +50,9 @@ async def _search(db: AsyncSession, query_text: str, candidate_ids: list) -> lis
     if not candidate_ids:
         return []
 
-    query_embedding = await embedding_service.get_embedding(query_text)
+    # Shielded: when the caller's deadline (run_semantic_search) passes, only this wait is cancelled -- the
+    # embedding request finishes in the background and fills the cache for the guest's next, similar question.
+    query_embedding = await asyncio.shield(embedding_service.start_embedding(query_text))
     if query_embedding is None:
         return []
 

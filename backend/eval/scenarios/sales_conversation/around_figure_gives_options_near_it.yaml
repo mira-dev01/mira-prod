@@ -14,7 +14,7 @@ turns:
           - name: recommend_properties
       - event: llm_response
         eval: >-
-          Names one or two options priced close to 8,000 rupees a night (the 2BHK Courtyard Home in
-          Koramangala at about 7,800 is the closest). It does NOT read out a list of three prices, does not
-          mention the 4,200 studio or the 14,500 villa as a main option, never states a price that is not
-          one of the property prices, and ends with exactly one question.
+          Names the option(s) priced close to 8,000 rupees a night (the 2BHK Courtyard Home in
+          Koramangala at about 7,800 is the closest). It does NOT mention the 4,200 studio or the 14,500
+          villa as a main option, never states a price that is not one of the property prices, and ends
+          with exactly one question.

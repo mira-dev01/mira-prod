@@ -189,7 +189,7 @@ Built **once**, before the pipeline exists, and never rebuilt mid-call — this 
 | `filter_builder.py` | Builds the base SQLAlchemy filter (host scope, budget, guest count, location — including the Goa-region-locality expansion fix documented in `CLAUDE.md`). |
 | `sql_search.py` | Runs the structured query, price-ascending, with the guest-count-fallback/combo-note logic for oversized groups. |
 | `semantic_search.py` | Only fires when `purpose_of_stay` is set *and* SQL under-returned (<3 results) — embedding-based, never a replacement for structured filtering, never for a purely structured query. |
-| `ranking.py` | Merges SQL + semantic results; `diversify_leading_candidates` rotates the leading pick within a comparable-price band, seeded off `call_session_id`, so two similar guests don't always get the identical top property. |
+| `ranking.py` | Merges SQL + semantic results; `diversify_leading_candidates` rotates the leading pick within a comparable-price band, seeded off `call_session_id`. No longer called by the orchestrator: every qualifying property is returned and spoken by price, so there is no "top" pick left to rotate (kept and unit-tested). |
 | `context_builder.py` | Formats the final `RecommendationResult` (newline-separated, not `|`-joined — see the delimiter-collision fix in `CLAUDE.md`). |
 
 Guest Support calls never reach this — `recommend_properties` is explicitly disabled in that mode's prompt (fixed to one property already).
@@ -221,7 +221,7 @@ voice.py:ws_endpoint
                                     only runs if check_in/check_out or window_start/
                                     window_end+nights are already known)
               → [semantic_search.run_semantic_search]        (only if <3 results + purpose_of_stay)
-              → ranking.merge_and_rank → diversify_leading_candidates
+              → ranking.merge_and_rank → (all qualifying options; price tiers in pitch_formatter)
               → context_builder.build_recommendation_result
       → property_recommendation_guard.record_tool_result()   (BEFORE result_callback)
       → result_callback(result) → triggers next LLM completion

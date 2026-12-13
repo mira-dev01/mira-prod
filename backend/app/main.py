@@ -47,7 +47,7 @@ from app.database import AsyncSessionLocal, engine, pool_stats
 from app.observability import health, http_hook, probes
 from app.observability.logging_setup import configure_logging
 from app.observability.middleware import ObservabilityMiddleware, install_db_hook
-from app.services import agent_change_tracker, health_monitor_service, payment_service, policy_audit, recovery_service
+from app.services import agent_change_tracker, embedding_service, health_monitor_service, payment_service, policy_audit, recovery_service
 from app.services.calendar_service import sync_all_properties
 from app.services.call_service import reconcile_stuck_call_sessions
 from app.services.smart_pricing_service import refresh_live_pricing_cache, refresh_smart_pricing
@@ -305,9 +305,29 @@ async def _ping_llm_routes() -> None:
             }
             logger.warning("LLM health check failed for %s (non-fatal): %s", key, e)
 
+    # The embedding route is a separate OpenRouter route from chat and was never warmed: the first KB question after
+    # idle paid its cold start inside search_faq's 1 s budget and fell back to lexical-only matching. Pinged whatever
+    # LLM_PROVIDER is (embeddings only exist on OpenRouter), straight to the provider (no cache, no usage metering).
+    if settings.openrouter_api_key:
+        result = await embedding_service.probe()
+        llm_health["openrouter/embedding"] = {
+            "ok": result["ok"],
+            "latency_s": round(result["ms"] / 1000, 3) if result["ok"] else None,
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+            "error": None if result["ok"] else f"{result['status']}: {result['error']}",
+        }
+        if result["ok"]:
+            logger.info("LLM health OK (openrouter/embedding, %.2fs)", result["ms"] / 1000)
+        else:
+            logger.warning("LLM health check failed for openrouter/embedding (non-fatal): %s %s", result["status"], result["error"])
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # emb.config + emb.selftest (docs/prompt-and-cold-start.md, L1): which embedding model and key this process
+    # uses, and one live request proving it. In the background and never fatal -- boot must not wait on OpenRouter.
+    embedding_service.log_config()
+    background.spawn(embedding_service.selftest(), name="embedding_selftest")
     scheduler.add_job(_scheduled_ical_sync, "interval", minutes=settings.ical_sync_interval_minutes, id="ical_sync")
     # Keep LLM routes warm + health-checked every 60s so demo calls with gaps
     # don't hit cold-start latency, and a rate-limited model (Groq support's

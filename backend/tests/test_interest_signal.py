@@ -226,3 +226,55 @@ async def test_a_failed_send_does_not_tag_the_lead(db_session, test_user, test_c
     await tools["send_property_list"](_Params())
     rows = (await db_session.execute(select(Lead).where(Lead.call_session_id == test_call_session.id))).scalars().all()
     assert rows == []
+
+
+# --- 2026-12-13: a tier overview returns every option but names only a few ---------------------------------
+
+
+async def test_a_send_with_no_ids_after_an_overview_sends_only_the_properties_that_were_named(
+    db_session, test_user, test_call_session, monkeypatch
+):
+    from app.services import tool_handlers
+
+    props = await _three_properties(db_session, test_user)
+    state = ConversationState()
+    state.record_recommendations(
+        [
+            {"property_id": str(p.id), "name": p.name, "price": 3000, "guests": 4, "name_aloud": i < 2}
+            for i, p in enumerate(props)
+        ]
+    )
+    sent = {}
+
+    async def fake_send(db, args, call_session_id, host_user_id):
+        sent["ids"] = list(args.property_ids)
+        return "Got it, I've sent the list."
+
+    monkeypatch.setattr(tool_handlers, "handle_send_shortlist", fake_send)
+    tools = await _tools(state, test_user, test_call_session)
+    await tools["send_property_list"](_Params())
+
+    assert sent["ids"] == [str(props[0].id), str(props[1].id)]  # the third was returned but never read out
+    assert len(state.recommendations_shown) == 3, "it is still remembered, for photos / pricing / 'cheaper than shown'"
+
+
+def test_the_state_block_only_calls_the_named_properties_already_recommended():
+    from app.voice.state_prompt_sync import build_state_block_content
+
+    state = ConversationState()
+    state.record_recommendations(
+        [
+            {"property_id": "1", "name": "Named Villa", "price": 3000, "guests": 4, "name_aloud": True},
+            {"property_id": "2", "name": "Held Back Villa", "price": 4000, "guests": 4, "name_aloud": False},
+        ]
+    )
+    block = build_state_block_content(state)
+    assert "Already recommended: Named Villa." in block
+    assert "Held Back Villa" not in block
+    assert [o["name"] for o in state.named_recommendations()] == ["Named Villa"]
+
+
+def test_an_option_stored_without_the_flag_counts_as_named():
+    state = ConversationState()
+    state.record_recommendations([{"property_id": "1", "name": "Old Style", "price": 3000, "guests": 4}])
+    assert [o["name"] for o in state.named_recommendations()] == ["Old Style"]

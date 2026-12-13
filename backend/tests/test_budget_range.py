@@ -274,8 +274,8 @@ async def test_around_budget_matches_the_band_not_just_a_ceiling(db_session, tes
     )
     args = RecommendPropertiesArgs(budget_amount=4000, budget_approximate=True, budget_basis="per_night", nights=2)
     result = await orchestrator.recommend_properties(db_session, args, test_user.id)
-    # Nearest the guest's figure first, two at most (R10/R11): the band is 3,500 to 4,500, three eligible.
-    assert _names(result) == ["Exact", "Low"]
+    # Every option in the band (3,500 to 4,500), nearest the guest's figure first in the ranked order.
+    assert _names(result) == ["Exact", "Low", "High"]
     assert result.price_band.in_band == 3
     assert (result.price_band.floor, result.price_band.ceil) == (3500, 4500)
     text = render_recommendation_text(result)

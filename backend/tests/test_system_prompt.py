@@ -1286,3 +1286,49 @@ def test_lead_prompt_is_byte_identical_across_builds_and_input_order():
     first = build_lead_system_prompt(host, props)
     assert build_lead_system_prompt(host, list(props)) == first
     assert build_lead_system_prompt(host, list(reversed(props))) == first
+
+
+# --- 2026-12-13: every property is offered, grouped by price ----------------------------------------
+
+
+def test_the_prompt_no_longer_caps_options_or_scripts_the_ordinal_sentence():
+    for build in (LEAD_AGENT_INSTRUCTIONS, system_prompt.GUEST_SUPPORT_INSTRUCTIONS, system_prompt.GOLDEN_RULES):
+        assert "maximum of three" not in build
+        assert "at most TWO of its options" not in build
+        assert "The first option is the Alpine Ridge Chalet" not in build
+        assert "never run two properties" not in build
+
+
+def test_the_prompt_teaches_the_three_shapes_with_the_new_examples():
+    rules = " ".join(system_prompt.GOLDEN_RULES.split())  # the prompt is hard-wrapped; compare as running text
+    assert "PRESENTING PROPERTIES" in rules
+    for shape in ("A FEW", "MANY", "TOO MANY"):
+        assert shape in rules
+    assert "from the lowest price to the highest" in rules
+    assert "SAME PRICE" in rules and "Nirvi and Sun View are both 38,160 a night" in rules
+    assert "On the lower end we have Wisteria Way, Nirvi and Sun View" in rules
+    assert "exactly ONE question" in rules and "end with ONE question" in rules
+    assert "never read a property_id aloud" in rules
+    assert "vary how each sentence is built" in rules
+    assert "the first option" in rules and "never number them" in rules  # named only to forbid them
+
+
+def test_the_lead_prompt_offers_every_returned_property_instead_of_three():
+    assert "Offer every property recommend_properties returns" in LEAD_AGENT_INSTRUCTIONS
+
+
+def test_the_price_band_rule_speaks_every_option_in_the_band():
+    for build in (LEAD_AGENT_INSTRUCTIONS, system_prompt.GUEST_SUPPORT_INSTRUCTIONS):
+        band = build[build.index("- PRICE BAND:"):]
+        band = band[: band.index("- LOW INTEREST:")]
+        assert "say all of them" in band and "TWO" not in band
+
+
+def test_the_prompt_thresholds_match_the_named_constants():
+    """The prompt and the code both say where a plain list ends and tiers begin; they must never drift apart."""
+    from app.services.property.price_tiers import PLAIN_LIST_MAX_OPTIONS, TIER_LIST_MAX_OPTIONS
+
+    rules = " ".join(system_prompt.GOLDEN_RULES.split())
+    assert f"{PLAIN_LIST_MAX_OPTIONS} or fewer" in rules
+    assert f"{PLAIN_LIST_MAX_OPTIONS + 1} to {TIER_LIST_MAX_OPTIONS} options" in rules
+    assert f"more than {TIER_LIST_MAX_OPTIONS} options" in rules

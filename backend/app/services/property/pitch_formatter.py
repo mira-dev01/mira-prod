@@ -11,6 +11,7 @@ same RecommendationResult/PropertyCard objects directly -- this module's
 output is ONLY for speech, never re-parsed by anything downstream.
 """
 
+import uuid
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal
@@ -18,6 +19,15 @@ from typing import Literal
 from app.services.property.budget import BudgetConstraint
 from app.services.property.card import PropertyCard
 from app.services.property.price_band import PriceBand
+from app.services.property.price_tiers import (
+    OVERVIEW_NAMES_PER_TIER,
+    PresentationMode,
+    PriceTier,
+    build_price_tiers,
+    presentation_mode,
+    same_price_groups,
+    spoken_range,
+)
 
 _NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
 
@@ -104,6 +114,35 @@ class RecommendationResult:
     suggested_places: list[str] = field(default_factory=list)
     suggestion_outcome: str = ""
     missing_location_heard: str = ""
+    # True when the search hit sql_search.MAX_CANDIDATES: the options are the lowest-priced of a larger set, so the
+    # reply must not claim to have named the whole portfolio.
+    candidates_truncated: bool = False
+    # What the ONE narrowing question may be about when there are too many options to read out (budget /
+    # bedrooms / amenities the guest has not already given). Set by the orchestrator.
+    narrow_by: list[str] = field(default_factory=list)
+
+    def ordered_options(self) -> list[PropertyCard]:
+        """The options in spoken order: price, lowest first (ties keep the order they arrived in)."""
+        return sorted(self.options, key=lambda card: card.nightly_rate)
+
+    @property
+    def presentation(self) -> PresentationMode:
+        """How these options are spoken: "list" (plainly), "tiers" (grouped, every name) or "overview"."""
+        return presentation_mode(len(self.options))
+
+    @property
+    def tiers(self) -> list[PriceTier]:
+        """The price tiers, lowest first, computed here in code (price_tiers.build_price_tiers) so the model reads
+        them out and never invents a bucket. Each tier carries its price range, its property count and every
+        property_id in ascending price order."""
+        return build_price_tiers([(card.property_id, card.nightly_rate) for card in self.options])
+
+    def names_expected_aloud(self) -> set[uuid.UUID]:
+        """property_ids of the options the reply is expected to NAME. Every option for a plain list or a tier
+        list; in a tier overview only the first OVERVIEW_NAMES_PER_TIER (the lowest-priced) of each tier."""
+        if self.presentation != "overview":
+            return {card.property_id for card in self.options}
+        return {key for tier in self.tiers for key in tier.keys[:OVERVIEW_NAMES_PER_TIER]}
 
 
 def recommendation_failed_result() -> RecommendationResult:
@@ -179,6 +218,11 @@ def _stay_price_clause(card: PropertyCard) -> str:
 
 
 def format_property_pitch_line(card: PropertyCard, index: int) -> str:
+    return f"{index}. {_pitch_body(card)}"
+
+
+def _pitch_body(card: PropertyCard, with_comparison: bool = True) -> str:
+    """One property's facts as the tool result carries them (the spoken name first, property_id last)."""
     descriptor_parts = []
     if card.bedroom_count:
         descriptor_parts.append(f"{_number_word(card.bedroom_count)}-bedroom")
@@ -206,7 +250,7 @@ def format_property_pitch_line(card: PropertyCard, index: int) -> str:
     # match_reasons never produces more than the two-reasons-plus-one-
     # comparison ceiling those two functions already independently enforce.
     clause_parts = list(card.match_reasons)
-    if card.comparison_note:
+    if card.comparison_note and with_comparison:
         clause_parts.append(card.comparison_note)
     # amenity_checklist (Recommendation conversations, "Phase X"): required_
     # amenities is a soft ranking preference now, not a hard filter, so a
@@ -224,7 +268,7 @@ def format_property_pitch_line(card: PropertyCard, index: int) -> str:
     reason_clause = f" -- {_join_natural(clause_parts)}" if clause_parts else ""
 
     return (
-        f"{index}. {card.spoken_name}, a {descriptor}{amenity_phrase} in {card.city or 'unlisted city'} "
+        f"{card.spoken_name}, a {descriptor}{amenity_phrase} in {card.city or 'unlisted city'} "
         f"for ₹{card.nightly_rate:,.0f} a night{_stay_price_clause(card)}, sleeps {card.max_guests}{reason_clause}. "
         f"{card.stay_options_note + ' ' if card.stay_options_note else ''}"
         f"{card.policy_note + ' ' if card.policy_note else ''}"
@@ -392,6 +436,131 @@ def _offer_line(result: RecommendationResult) -> str:
     )
 
 
+def _names_phrase(cards: list[PropertyCard]) -> str:
+    names = [card.spoken_name for card in cards]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _what_sets_apart(group: list[PropertyCard]) -> str:
+    """For options at the same price: the one real difference each has, from the card's own facts (an amenity
+    not every member lists, a different bedroom count or capacity). Empty-handed is said plainly, so the model
+    never invents a difference to fill the sentence."""
+    parts = []
+    for card in group:
+        others = [o for o in group if o is not card]
+        facts = [a for a in card.top_amenities if any(a not in o.top_amenities for o in others)][:2]
+        if card.bedroom_count and any(o.bedroom_count != card.bedroom_count for o in others):
+            facts.append(f"{_number_word(card.bedroom_count)} bedrooms")
+        if any(o.max_guests != card.max_guests for o in others):
+            facts.append(f"sleeps {card.max_guests}")
+        if facts:
+            parts.append(f"{card.spoken_name}: {', '.join(facts)}")
+    if not parts:
+        return "nothing on file sets them apart -- say they are the same price and do not invent a difference"
+    return "; ".join(parts)
+
+
+def _compact_line(card: PropertyCard) -> str:
+    """A property that is not read out in a tier overview: enough to answer a follow-up and to act on it (the
+    property_id is how send_photos / get_pricing / check_calendar name it)."""
+    bedrooms = f"{_number_word(card.bedroom_count)}-bedroom " if card.bedroom_count else ""
+    return (
+        f"- {card.spoken_name}, {bedrooms}{card.property_type or 'property'} in {card.city or 'unlisted city'}, "
+        f"₹{card.nightly_rate:,.0f} a night, sleeps {card.max_guests} (property_id: {card.property_id})"
+    )
+
+
+def _tier_heading(tier: PriceTier, tier_count: int) -> str:
+    noun = "property" if tier.count == 1 else "properties"
+    exact = (
+        f"₹{tier.low:,.0f}" if round(tier.low) == round(tier.high) else f"₹{tier.low:,.0f} to ₹{tier.high:,.0f}"
+    )
+    return (
+        f"TIER {tier.position} of {tier_count} ({tier.label}): {tier.count} {noun}, {spoken_range(tier.low, tier.high)} "
+        f"a night (exact {exact})"
+    )
+
+
+def _truncation_note(result: RecommendationResult) -> str:
+    if not result.candidates_truncated:
+        return ""
+    return (
+        f"\nNOTE: more properties fit than could be pulled in -- these {len(result.options)} are the lowest-priced. "
+        "Do not say this is every property the host has."
+    )
+
+
+def _render_list(result: RecommendationResult, options: list[PropertyCard]) -> str:
+    """Up to PLAIN_LIST_MAX_OPTIONS: plain, lowest price first, options at the same price merged into one group."""
+    intro = CONFIDENCE_INTROS[result.recommendation_confidence]
+    by_id = {card.property_id: card for card in options}
+    lines = ["(Lowest price first. Vary your sentence structure -- never one same-shaped sentence per option.)"]
+    for group_ids in same_price_groups([(card.property_id, card.nightly_rate) for card in options]):
+        group = [by_id[key] for key in group_ids]
+        if len(group) > 1:
+            lines.append(
+                f"SAME PRICE, ₹{group[0].nightly_rate:,.0f} a night: say {_names_phrase(group)} in ONE sentence, "
+                f"not one sentence each. What sets them apart -- {_what_sets_apart(group)}."
+            )
+        lines.extend(f"- {_pitch_body(card)}" for card in group)
+    return intro + "\n" + "\n".join(lines)
+
+
+def _render_tiers(result: RecommendationResult, options: list[PropertyCard]) -> str:
+    """PLAIN_LIST_MAX_OPTIONS+1 up to TIER_LIST_MAX_OPTIONS: grouped into price tiers computed here, EVERY
+    property named."""
+    by_id = {card.property_id: card for card in options}
+    tiers = result.tiers
+    parts = [
+        f"I have {len(options)} options that fit, in {len(tiers)} price tier{'s' if len(tiers) != 1 else ''} "
+        "listed from the lowest price up. Say them tier by tier in this order: each tier's price range, then EVERY "
+        "property in it by name -- none left out. Use these ranges only; never make up another grouping or price. "
+        "Do not read out each property's own price or detail unless the guest asks. Then offer to describe any "
+        "of them, or to narrow by budget, guests or amenities -- ONE question." + _truncation_note(result)
+    ]
+    for tier in tiers:
+        parts.append(_tier_heading(tier, len(tiers)) + ":")
+        parts.extend(f"- {_pitch_body(by_id[key], with_comparison=False)}" for key in tier.keys)
+    return "\n".join(parts)
+
+
+def _render_overview(result: RecommendationResult, options: list[PropertyCard]) -> str:
+    """More than TIER_LIST_MAX_OPTIONS: a tier overview only -- each tier's range, how many it holds and its first
+    few names -- then ONE narrowing question. Every property is still in the result (with its property_id) so a
+    follow-up about one that was not named can be answered and acted on."""
+    by_id = {card.property_id: card for card in options}
+    tiers = result.tiers
+    dimensions = result.narrow_by or ["budget", "bedrooms", "amenities"]
+    parts = [
+        f"I have {len(options)} options that fit -- too many to read out one by one. Give a TIER OVERVIEW only: "
+        "for each tier below say its price range and how many properties it holds, and name ONLY the properties "
+        f"under NAME ALOUD (the {OVERVIEW_NAMES_PER_TIER} lowest-priced in that tier at most). Do not read out any "
+        "other property. Use these ranges and counts only; never make up another grouping. Then ask exactly ONE "
+        f"narrowing question, about {' or '.join(dimensions)} (whichever the guest has not already given), and name "
+        "no more properties until they answer. When they answer, pick from the properties listed here -- or "
+        "search again if it is a budget or an amenity." + _truncation_note(result)
+    ]
+    for tier in tiers:
+        parts.append(_tier_heading(tier, len(tiers)) + ":")
+        named, rest = tier.keys[:OVERVIEW_NAMES_PER_TIER], tier.keys[OVERVIEW_NAMES_PER_TIER:]
+        parts.append("NAME ALOUD:")
+        parts.extend(f"- {_pitch_body(by_id[key], with_comparison=False)}" for key in named)
+        if rest:
+            parts.append("ALSO IN THIS TIER (do not read these out unless the guest asks about one):")
+            parts.extend(_compact_line(by_id[key]) for key in rest)
+    return "\n".join(parts)
+
+
+def _render_options(result: RecommendationResult) -> str:
+    options = result.ordered_options()
+    mode = result.presentation
+    if mode == "tiers":
+        return _render_tiers(result, options)
+    if mode == "overview":
+        return _render_overview(result, options)
+    return _render_list(result, options)
+
+
 def _missing_location_text(location: str, areas: list[str]) -> str:
     if not areas:
         return (
@@ -429,8 +598,9 @@ def _band_line(result: RecommendationResult) -> str:
     return (
         f"\nPRICE BAND: every option above sits between {span} {unit} ({_BAND_WHY[band.source]}).{per_person} "
         "Say these figures only; do not name a cheaper or dearer option from this search, and never make up a "
-        "range. Shape of the reply: the option or two above, then ONE short sentence about the tier-up option "
-        "only if one is listed below, then exactly ONE question."
+        "range. Shape of the reply: the options above (they all sit in this one band, so a short list or one "
+        "sentence), then ONE short sentence about the tier-up option only if one is listed below, then exactly "
+        "ONE question."
     )
 
 
@@ -512,12 +682,10 @@ def render_recommendation_text(result: RecommendationResult) -> str:
     # the underlying facts below (names/prices/capacity/reasons) are
     # completely unchanged regardless of which intro is chosen, only the
     # framing language differs.
-    intro = CONFIDENCE_INTROS[result.recommendation_confidence]
-    lines = [format_property_pitch_line(card, i) for i, card in enumerate(result.options, 1)]
     # combo_note belongs to the options themselves ("book two of these
     # together"), so it's appended right after them, never after a
     # near-budget/steeper line.
-    text = intro + "\n" + "\n".join(lines) + result.combo_note
+    text = _render_options(result) + result.combo_note
     if near_lines:
         text += "\n" + "\n".join(near_lines)
     text += budget_line + _band_line(result) + _offer_line(result)

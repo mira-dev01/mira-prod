@@ -16,15 +16,11 @@ from app.services.property.retrieval.filter_builder import (
     apply_premium_boost,
 )
 
-# When required_amenities is set, fetch a wider candidate set than the final
-# 3 shown -- required_amenities is a soft ranking preference now (see
-# filter_builder.apply_amenity_boost), not a hard WHERE filter, so the SQL
-# query itself can no longer guarantee the 3 cheapest rows are the ones that
-# actually match. A wider pool gives the boost real candidates with the
-# requested amenities to promote ahead of cheaper-but-non-matching ones,
-# instead of only ever re-sorting within whichever 3 happened to be
-# cheapest regardless of amenities.
-_AMENITY_CANDIDATE_POOL_SIZE = 10
+# The most properties one search pulls in -- a SAFETY CEILING on pricing work for a very large portfolio
+# (evaluate_stay_prices is 2 DB queries + cached-rate lookups), not a limit on what the guest is offered. Every
+# property that passes the filters is a candidate, cheapest first, up to this many; the orchestrator logs a warning
+# and tells the model when the ceiling was hit so a truncated list is never presented as the whole portfolio.
+MAX_CANDIDATES = 50
 
 
 async def run_sql_search(
@@ -38,16 +34,12 @@ async def run_sql_search(
     only when the small-units fallback fired (no single property sleeps the
     full requested group, so smaller units are suggested for combining).
 
-    candidate_pool (budget eligibility): when set, fetch up to that many
-    candidates and return them all, ranked but NOT trimmed to 3 -- the
-    orchestrator prices them and applies the budget before capping, so the
-    3 shown are the best-ranked properties that actually fit the budget
-    rather than the 3 cheapest-by-base_price."""
+    Every property that passes the filters comes back (cheapest base price first), up to candidate_pool -- or
+    MAX_CANDIDATES when not given. There is no longer a "top 3" trim anywhere: the orchestrator prices the
+    candidates, applies the budget, and the presentation layer (price_tiers.py) decides how the whole list is
+    spoken."""
     stmt = apply_guest_count_filter(base_stmt, args)
-    if candidate_pool is not None:
-        pool_size = candidate_pool
-    else:
-        pool_size = _AMENITY_CANDIDATE_POOL_SIZE if args.required_amenities else 3
+    pool_size = candidate_pool if candidate_pool is not None else MAX_CANDIDATES
     stmt = stmt.order_by(Property.base_price.asc()).limit(pool_size)
     properties = list((await db.scalars(stmt)).all())
 
@@ -59,7 +51,7 @@ async def run_sql_search(
         # booking two units together to cover the group. Hosts with several
         # small 1BHKs at the same property (e.g. the Pause Project in Siolim)
         # routinely accommodate larger groups exactly this way.
-        fallback_stmt = base_stmt.order_by(Property.base_price.asc()).limit(candidate_pool or 4)
+        fallback_stmt = base_stmt.order_by(Property.base_price.asc()).limit(pool_size)
         properties = list((await db.scalars(fallback_stmt)).all())
         if properties:
             combo_note = (
@@ -69,16 +61,11 @@ async def run_sql_search(
 
     properties = apply_landmark_boost(properties, args.near_landmark)
     properties = apply_premium_boost(properties, args.more_premium_than_shown)
-    # Amenity boost runs LAST and re-caps to 3 -- it needs to work over the
-    # WIDER pool_size candidate set fetched above, then trim back down to
-    # the normal 3-result shape every other path already produces. Never
-    # applied on the combo-fallback path (args.num_guests set AND combo_note
-    # fired) -- that path's own 4-result list already carries its own
-    # meaning ("combine these"), same reasoning ranking.diversify_leading_candidates
-    # already uses to skip that path.
+    # Amenity boost runs LAST. It only RE-ORDERS (most requested amenities first, price order kept among equals);
+    # it never drops a property, and nothing is trimmed after it any more. Never applied on the combo-fallback path
+    # (args.num_guests set AND combo_note fired) -- that path's list already carries its own meaning ("combine
+    # these").
     if args.required_amenities and not combo_note:
         properties = apply_amenity_boost(properties, args.required_amenities, amenity_weights)
-        if candidate_pool is None:
-            properties = properties[:3]
 
     return properties, combo_note

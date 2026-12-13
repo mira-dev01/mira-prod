@@ -40,12 +40,13 @@ async def test_the_lint_catches_each_way_a_reply_can_break_the_ladder(db_session
     assert any("more than 3" in p for p in lint_reply(text, four))
 
 
-async def test_a_reply_with_no_teaser_available_may_not_speak_three_prices(db_session, test_user):
+async def test_a_reply_may_speak_a_price_for_every_option_in_the_band_and_no_more(db_session, test_user):
     text = await _tool_text(db_session, test_user, [("A", 2100, ["WiFi"]), ("B", 2400, ["WiFi"]), ("C", 2450, ["WiFi"])],
                             price_intent="cheap", nights=1)
-    assert "STEEPER OPTION" not in text
-    assert lint_reply(text, "I have A at 2,100 and B at 2,400. Shall I check them?") == []
-    assert any("more than 2" in p for p in lint_reply(text, "A is 2,100, B is 2,400 and C is 2,450. Which one?"))
+    assert "STEEPER OPTION" not in text and text.count("property_id:") == 3
+    assert lint_reply(text, "I have A at 2,100, B at 2,400 and C at 2,450. Shall I check them?") == []
+    extra = "A is 2,100, B is 2,400, C is 2,450 and there is one at 2,300. Which one?"
+    assert any("more than 3" in p for p in lint_reply(text, extra))
 
 
 async def test_the_tool_result_itself_tells_the_model_the_shape(db_session, test_user):

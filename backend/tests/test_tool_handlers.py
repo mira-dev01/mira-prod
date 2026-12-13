@@ -923,7 +923,9 @@ async def test_recommend_properties_ranks_required_amenity_match_first_without_e
     result_text = render_recommendation_text(result)
     assert "Nile" in result_text
     assert "Mocha" in result_text
-    assert result_text.index("Nile") < result_text.index("Mocha")
+    # Ranked order: the match leads. Spoken order: lowest price first, so the cheaper Mocha is read first.
+    assert [card.spoken_name for card in result.options] == ["Nile", "Mocha"]
+    assert result_text.index("Mocha") < result_text.index("Nile")
 
 
 async def test_recommend_properties_near_landmark_boosts_matching_property(test_user, db_session):
@@ -942,9 +944,10 @@ async def test_recommend_properties_near_landmark_boosts_matching_property(test_
     args = RecommendPropertiesArgs(near_landmark="Thalassa")
     result = await tool_handlers.handle_recommend_properties(db_session, args, test_user.id)
     result_text = render_recommendation_text(result)
-    # Both still appear (soft signal, not a hard filter) but the matching
-    # property is boosted ahead of the cheaper non-matching one.
-    assert result_text.index("Terra") < result_text.index("Whyt")
+    # Both still appear (soft signal, not a hard filter); the matching property is RANKED ahead of the cheaper
+    # one, and the cheaper one is SPOKEN first because the list is read lowest price first.
+    assert [card.spoken_name for card in result.options] == ["Terra", "Whyt"]
+    assert result_text.index("Whyt") < result_text.index("Terra")
 
 
 async def test_recommend_properties_near_landmark_never_drops_all_results(test_user, db_session):

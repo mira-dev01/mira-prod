@@ -531,6 +531,13 @@ class ConversationState:
         self.recommendations_shown = options
         self._recompute_goal(after_tool="recommend_properties")
 
+    def named_recommendations(self) -> list[dict[str, Any]]:
+        """The returned options the guest was actually TOLD about. recommendations_shown holds every option the
+        search returned (so any of them can be photographed, priced or locked later); in a tier overview most are
+        deliberately not read out (name_aloud False), and those must not count as "already recommended" or be sent
+        as the list "we discussed". An option stored without the flag was named."""
+        return [o for o in self.recommendations_shown if o.get("name_aloud", True)]
+
     # Recommendation conversations ("Phase X"): "something cheaper"/"larger"
     # is a RELATIVE instruction -- the guest is comparing against what was
     # ALREADY shown, never naming a new absolute number themselves. The LLM

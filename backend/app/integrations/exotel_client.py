@@ -7,10 +7,16 @@ code: optional SMS fallback and webhook-token verification for Exotel's
 call-status callbacks (also reused to verify the voice websocket's token).
 """
 
+import logging
+import time
+
 import httpx
 
 from app.config import settings
+from app.utils.diag_log import key_tail
 from app.utils.webhook_auth import verify_shared_secret_token
+
+logger = logging.getLogger(__name__)
 
 # In-process, best-effort de-dup for hangup_call: not a correctness
 # mechanism (a second process/restart starts with an empty set, and Exotel
@@ -50,7 +56,7 @@ async def send_sms(to: str, body: str) -> dict:
         return response.json()
 
 
-async def hangup_call(call_sid: str) -> dict:
+async def hangup_call(call_sid: str, trigger: str | None = None) -> dict:
     """Force-terminates a live call via Exotel's Calls API. Closing our end
     of the Voicebot Applet's WebSocket stream only stops the streaming
     portion -- confirmed live, guests were left connected on a silent line
@@ -74,8 +80,54 @@ async def hangup_call(call_sid: str) -> dict:
         return {"status": "skipped", "reason": "Exotel credentials not configured"}
 
     url = f"https://{settings.exotel_subdomain}/v1/Accounts/{settings.exotel_sid}/Calls/{call_sid}.json"
+    auth = (settings.exotel_api_key, settings.exotel_api_token)
+    sid_tail = call_sid[-8:]
+    logger.info(
+        "exotel.hangup.start call_sid=%s trigger=%s subdomain=%s account_tail=%s key_tail=%s",
+        sid_tail, trigger or "-", settings.exotel_subdomain, key_tail(settings.exotel_sid), key_tail(settings.exotel_api_key),
+    )
     async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(url, auth=(settings.exotel_api_key, settings.exotel_api_token), data={"Status": "completed"})
+        state_before = await _read_call_state(client, url, auth, sid_tail) if settings.exotel_diagnostics else "not_checked"
+        started = time.monotonic()
+        response = await client.post(url, auth=auth, data={"Status": "completed"})
+        # The body is what tells "the call was already over" from "this key may not change calls"; raise_for_status
+        # alone would throw it away.
+        logger.info(
+            "exotel.hangup.result call_sid=%s http=%s exotel_code=%s body=%r ms=%d call_state_before=%s",
+            sid_tail,
+            response.status_code,
+            _exotel_code(response),
+            " ".join(response.text.split())[:300],
+            (time.monotonic() - started) * 1000,
+            state_before,
+        )
         response.raise_for_status()
         _hangup_requested.add(call_sid)
         return response.json()
+
+
+def _exotel_code(response: httpx.Response) -> str:
+    """Exotel's own error code (e.g. 34009 "Action forbidden") from a JSON error body, or '-'."""
+    try:
+        body = response.json()
+        error = body.get("RestException") or body
+        return str(error.get("Code") or "-")
+    except Exception:
+        return "-"
+
+
+async def _read_call_state(client: httpx.AsyncClient, url: str, auth: tuple, sid_tail: str) -> str:
+    """Diagnostic only (EXOTEL_DIAGNOSTICS): the call's status just before we ask Exotel to end it, logged as
+    `exotel.call_state`. Never raises -- a failed read must not stop the hang-up."""
+    try:
+        response = await client.get(url, auth=auth)
+        call = (response.json().get("Call") or {}) if response.status_code == 200 else {}
+        status = str(call.get("Status") or "-")
+        logger.info(
+            "exotel.call_state call_sid=%s status=%s direction=%s duration=%s http=%s",
+            sid_tail, status, call.get("Direction") or "-", call.get("Duration") or "-", response.status_code,
+        )
+        return status if response.status_code == 200 else f"http_{response.status_code}"
+    except Exception as exc:
+        logger.info("exotel.call_state call_sid=%s status=read_failed exc=%s", sid_tail, type(exc).__name__)
+        return "read_failed"

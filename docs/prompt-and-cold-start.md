@@ -1,6 +1,6 @@
 # Prompt size and cold start: investigation and plan
 
-Status: PLAN. Nothing in this file has been implemented. Authored 2026-12-09 from (a) a read of the code and (b) Railway logs for the mira-backend service. Separate from docs/conversational-building.md; neither plan depends on the other.
+Status: PLAN, partly built. **Built 2026-12-10 (uncommitted, awaiting review):** L1 (`emb.config`, `emb.selftest`, `emb.request`, `emb.fail`, `emb.skipped`), L2 (`kb.search`, `kb.embed_timeout`; guest text hidden unless `DIAGNOSTIC_LOG_TEXT=1`), L5 (`exotel.hangup.start/result`, `exotel.call_state` behind `EXOTEL_DIAGNOSTICS=1`; only the `pipeline_finished` and `finally_safety_net` triggers exist so far), CS1 (embedding route pinged every 60 s as `openrouter/embedding`, folded into the one OpenRouter health state), CS3 (the embedding request is no longer cancelled at the 1 s deadline; shared by `search_faq` and the semantic property search). Tests: `tests/test_diagnostic_logging.py`. **Not built:** L3, L4, L6 (extend `voice/call_metrics.py` rather than a new timeline), everything in phases A2-A4, B, CS0, CS2, CS4-CS8, D and E. Nothing else in this file has been implemented. Authored 2026-12-09 from (a) a read of the code and (b) Railway logs for the mira-backend service. Separate from docs/conversational-building.md; neither plan depends on the other.
 
 Rules for whoever implements this:
 - Work the phases in order. Each task has a **Verify** block; paste the evidence in the PR.

@@ -175,9 +175,9 @@ async def test_recommend_properties_amenity_attention_breaks_a_match_count_tie_b
     final = _FakeFunctionCallParams()
     await recommend_properties(final, required_amenities=["pool", "wifi"])
 
-    pool_pos = final.result.index("Pool Villa")
-    wifi_pos = final.result.index("Wifi Villa")
-    assert pool_pos < wifi_pos
+    # The RANKED order (what was recorded as shown) puts the emphasised amenity first; the spoken order is price.
+    assert [o["name"] for o in state.recommendations_shown] == ["Pool Villa", "Wifi Villa"]
+    assert final.result.index("Wifi Villa") < final.result.index("Pool Villa")
 
 
 async def test_amenity_soft_match_still_returns_property_missing_one_requested_amenity(db_session, test_user):
@@ -295,7 +295,10 @@ async def test_more_premium_than_shown_ranks_premium_property_first(db_session, 
 
     params = _FakeFunctionCallParams()
     await recommend_properties(params, more_premium_than_shown=True)
-    assert params.result.index("Premium Villa") < params.result.index("Regular Villa")
+    # The premium boost still RANKS the premium property first (what was recorded as shown), but the guest is read
+    # the options lowest price first, so the cheaper one is spoken first.
+    assert [o["name"] for o in state.recommendations_shown] == ["Premium Villa", "Regular Villa"]
+    assert params.result.index("Regular Villa") < params.result.index("Premium Villa")
 
 
 async def test_relative_refinement_flags_count_as_new_criteria_for_lock_backstop(db_session, test_user):

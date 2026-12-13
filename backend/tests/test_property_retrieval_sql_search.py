@@ -3,7 +3,7 @@ from app.schemas.tool import RecommendPropertiesArgs
 from app.services.property.retrieval import filter_builder, sql_search
 
 
-async def test_run_sql_search_orders_by_price_and_limits_to_three(test_user, db_session):
+async def test_run_sql_search_orders_by_price_and_returns_every_match(test_user, db_session):
     properties = [
         Property(user_id=test_user.id, name=f"Unit{i}", base_price=1000 * i, max_guests=2, exophone=f"+9180{i:08d}")
         for i in range(1, 6)
@@ -15,9 +15,25 @@ async def test_run_sql_search_orders_by_price_and_limits_to_three(test_user, db_
     base_stmt = filter_builder.build_base_filters(args, test_user.id)
     results, combo_note = await sql_search.run_sql_search(db_session, base_stmt, args)
 
-    assert len(results) == 3
-    assert [p.name for p in results] == ["Unit1", "Unit2", "Unit3"]
+    assert [p.name for p in results] == ["Unit1", "Unit2", "Unit3", "Unit4", "Unit5"]
     assert combo_note == ""
+
+
+async def test_run_sql_search_stops_at_the_safety_ceiling_only(test_user, db_session, monkeypatch):
+    monkeypatch.setattr(sql_search, "MAX_CANDIDATES", 3)
+    db_session.add_all(
+        [
+            Property(user_id=test_user.id, name=f"Unit{i}", base_price=1000 * i, max_guests=2, exophone=f"+9180{i:08d}")
+            for i in range(1, 6)
+        ]
+    )
+    await db_session.commit()
+
+    args = RecommendPropertiesArgs()
+    base_stmt = filter_builder.build_base_filters(args, test_user.id)
+    results, _ = await sql_search.run_sql_search(db_session, base_stmt, args)
+
+    assert [p.name for p in results] == ["Unit1", "Unit2", "Unit3"]  # the cheapest, up to the ceiling
 
 
 async def test_run_sql_search_falls_back_to_smaller_units_for_large_groups(test_user, db_session):
@@ -127,15 +143,14 @@ async def test_run_sql_search_widens_pool_for_amenity_match_beyond_three_cheapes
     base_stmt = filter_builder.build_base_filters(args, test_user.id)
     results, _ = await sql_search.run_sql_search(db_session, base_stmt, args)
 
-    assert len(results) == 3
+    # Amenity boost only re-orders: the match leads and nobody is dropped (there is no trim to three any more).
+    assert len(results) == 4
     assert results[0].name == "PoolVilla"
 
 
-async def test_run_sql_search_without_amenities_uses_normal_pool_of_three(test_user, db_session):
-    """Baseline: no required_amenities means no widened pool and no boost --
-    the 4th-cheapest property (which happens to have every amenity) must NOT
-    appear, confirming the widening is conditional on required_amenities
-    actually being set, not always-on."""
+async def test_run_sql_search_without_amenities_keeps_price_order(test_user, db_session):
+    """Baseline: no required_amenities means no boost -- price order, and the 4th-cheapest property (which happens
+    to have every amenity) is still a candidate, last."""
     cheap1 = Property(
         user_id=test_user.id, name="Cheap1", base_price=1000, max_guests=2,
         exophone="+918011110014", amenity_tags=[],
@@ -159,7 +174,7 @@ async def test_run_sql_search_without_amenities_uses_normal_pool_of_three(test_u
     base_stmt = filter_builder.build_base_filters(args, test_user.id)
     results, _ = await sql_search.run_sql_search(db_session, base_stmt, args)
 
-    assert {p.name for p in results} == {"Cheap1", "Cheap2", "Cheap3"}
+    assert [p.name for p in results] == ["Cheap1", "Cheap2", "Cheap3", "PoolVilla"]
 
 
 async def test_zero_price_property_excluded_even_with_budget_filter_active(test_user, db_session):

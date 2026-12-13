@@ -2,8 +2,8 @@
 
 Shared by the unit tests and the golden-eval cases (S6): given the tool result text the model was handed and
 the reply it spoke, return what is wrong with the reply. An empty list means the reply keeps to the ladder:
-at most two options, at most one tier-up teaser, exactly one question, and no price or amenity that the
-tool result did not contain.
+only the options the result lists (every option in the band, plus at most one tier-up teaser), exactly one
+question, and no price or amenity that the tool result did not contain.
 """
 
 import re
@@ -31,8 +31,8 @@ def lint_reply(tool_text: str, reply: str) -> list[str]:
     invented = sorted(n for n in spoken if n not in told and n >= 500)
     if invented:
         problems.append(f"prices not in the tool result: {invented}")
-    has_teaser = "STEEPER OPTION" in tool_text
-    limit = 3 if has_teaser else 2
+    # One price per property the result lists (each option and the teaser carry a property_id) -- no more.
+    limit = tool_text.count("property_id:")
     if len({n for n in spoken if n >= 500}) > limit:
         problems.append(f"more than {limit} prices spoken")
     low = tool_text.lower()

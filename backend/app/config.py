@@ -666,6 +666,13 @@ class Settings(BaseSettings):
     # path. On timeout/failure retrieval continues lexical-only -- it never
     # falls back to model knowledge.
     kb_embedding_timeout_seconds: float = 1.0
+    # Diagnostic logging for test calls (docs/prompt-and-cold-start.md, Phase L). Both default OFF.
+    # diagnostic_log_text: include the (digit-masked) first characters of a guest's question/place name in the
+    #   kb./loc. log lines; off = only a length and a short hash. Turn on for a test call, off afterwards.
+    # exotel_diagnostics: before each hang-up, read the call's state from Exotel (one extra GET) and log it, so a
+    #   403 can be told apart as "call already over" vs "no permission". Costs one REST call per call.
+    diagnostic_log_text: bool = False
+    exotel_diagnostics: bool = False
     # Embedding cosine (query vs fact) at/above which a fact is a confident
     # match, and the lower bound for a "possibly relevant" fact.
     kb_found_cosine: float = 0.45

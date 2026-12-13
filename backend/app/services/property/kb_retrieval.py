@@ -36,7 +36,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.utils import background
+from app.utils import background, diag_log
 from app.models.faq_entry import FaqEntry
 from app.models.policy import Policy
 from app.models.property import Property
@@ -346,14 +346,47 @@ def _lexical_score(query_tokens: list[str], fact: Fact) -> tuple[float, int]:
     return (matched / len(query_tokens) if query_tokens else 0.0), matched
 
 
-async def _embed_query(query: str) -> list[float] | None:
+async def _embed_query(query: str) -> tuple[list[float] | None, str]:
+    """(vector or None, outcome) -- outcome is "used", "timeout" or "unavailable". Waits at most
+    kb_embedding_timeout_seconds, but a request that outlives the wait is NOT cancelled: it finishes in the background
+    and its vector reaches the Redis cache, so the same question next time is a cache hit (a cancelled request would
+    leave a cold route cold). Why "unavailable" happened (no key, 401, provider error) is in the `emb.` line."""
+    task = embedding_service.start_embedding(query)
     try:
-        return await asyncio.wait_for(
-            embedding_service.get_embedding(query), timeout=settings.kb_embedding_timeout_seconds
+        vector = await asyncio.wait_for(asyncio.shield(task), timeout=settings.kb_embedding_timeout_seconds)
+    except asyncio.TimeoutError:
+        logger.warning(
+            f"kb.embed_timeout timeout_s={settings.kb_embedding_timeout_seconds} request_continues_in_background=True"
         )
-    except (asyncio.TimeoutError, Exception):
+        return None, "timeout"
+    except Exception:
         logger.warning("kb_query_embedding_unavailable -- continuing lexical-only")
-        return None
+        return None, "unavailable"
+    if vector is None:
+        logger.warning("kb_query_embedding_unavailable -- continuing lexical-only")
+        return None, "unavailable"
+    return vector, "used"
+
+
+def _log_search(
+    query: str,
+    decision: str,
+    *,
+    lexical_n: int = 0,
+    lexical_top: float = 0.0,
+    embed: str = "skipped",
+    embed_ms: int = 0,
+    semantic_n: int = 0,
+    semantic_top: float = 0.0,
+    reason: str = "",
+) -> None:
+    """One `kb.search` line per search_faq call: which signal drove the answer (lexical match, the embedding, or
+    neither) and what the embedding did. Guest text only as a length+hash unless DIAGNOSTIC_LOG_TEXT is on."""
+    logger.info(
+        f"kb.search q={diag_log.text_field(query)} lexical_n={lexical_n} lexical_top={lexical_top:.2f} embed={embed} "
+        f"embed_ms={embed_ms} embed_timeout_s={settings.kb_embedding_timeout_seconds} semantic_n={semantic_n} "
+        f"semantic_top={semantic_top:.2f} decision={decision} reason={reason or '-'}"
+    )
 
 
 async def search_facts(
@@ -368,6 +401,7 @@ async def search_facts(
     candidates += portfolio_facts
 
     if not candidates:
+        _log_search(query, "no_match", reason="no_facts_on_file")
         return KbSearchResult("none", not_on_file_terms=_query_entities(query))
 
     query_tokens = content_tokens(query)
@@ -379,8 +413,10 @@ async def search_facts(
         if re.search(r"\bwhere\b", query or "", re.IGNORECASE):
             located = [f for f in candidates if f.source_kind == "neighborhood"][:_MAX_FACTS_RETURNED]
             if located:
+                _log_search(query, "answered", lexical_n=len(located), reason="where_question")
                 return KbSearchResult("found", located)
         overview = [f for f in candidates if f.source_kind in ("description", "structured")][:_MAX_FACTS_RETURNED]
+        _log_search(query, "answered" if overview else "no_match", lexical_n=len(overview), reason="no_topic_word")
         return KbSearchResult("found" if overview else "none", overview)
 
     vocabulary = {token for fact in candidates for token in tokenize(fact.text)} | set(tokenize(vocabulary_extra))
@@ -397,8 +433,14 @@ async def search_facts(
         ) or cosine >= settings.kb_found_cosine
 
     used_embedding = False
-    if not any(_is_found(c, 0.0, m) for c, _, m, _ in scored) and any(f.embedding for f in candidates):
-        query_embedding = await _embed_query(query)
+    embed_outcome, embed_ms = "skipped", 0
+    lexical_found = any(_is_found(c, 0.0, m) for c, _, m, _ in scored)
+    lexical_top = max((c for c, _, _, _ in scored), default=0.0)
+    lexical_n = sum(1 for c, _, m, _ in scored if c > 0 and m >= 1)
+    if not lexical_found and any(f.embedding for f in candidates):
+        embed_started = time.monotonic()
+        query_embedding, embed_outcome = await _embed_query(query)
+        embed_ms = round((time.monotonic() - embed_started) * 1000)
         if query_embedding is not None:
             used_embedding = True
             scored = [
@@ -410,6 +452,8 @@ async def search_facts(
                 )
                 for coverage, _, matched, fact in scored
             ]
+    elif not lexical_found:
+        embed_outcome = "no_fact_vectors"
 
     found = [s for s in scored if _is_found(s[0], s[1], s[2])]
     possible = [
@@ -424,15 +468,27 @@ async def search_facts(
         scoped = 0.01 if (item[3].meta or {}).get("scope") == "property" else 0.0
         return item[0] + item[1] + scoped
 
+    semantic_top = max((s[1] for s in scored), default=0.0)
+    log_fields = dict(
+        lexical_n=lexical_n,
+        lexical_top=lexical_top,
+        embed=embed_outcome,
+        embed_ms=embed_ms,
+        semantic_n=sum(1 for s in scored if s[1] >= settings.kb_possible_cosine),
+        semantic_top=semantic_top,
+    )
     if found:
         chosen = sorted(found, key=_rank, reverse=True)[:_MAX_FACTS_RETURNED]
         # A clear match exists, but the guest also named something that is
         # nowhere on file: the match may well be about something else.
         status: KbStatus = "possible" if not_on_file else "found"
+        _log_search(query, "answered", reason="found_with_unknown_term" if not_on_file else "found", **log_fields)
         return KbSearchResult(status, [s[3] for s in chosen], not_on_file, used_embedding)
     if possible:
         chosen = sorted(possible, key=_rank, reverse=True)[:_MAX_FACTS_RETURNED]
+        _log_search(query, "answered", reason="possible", **log_fields)
         return KbSearchResult("possible", [s[3] for s in chosen], not_on_file, used_embedding)
+    _log_search(query, "no_match", reason="embedding_" + embed_outcome if embed_outcome in ("timeout", "unavailable") else "below_threshold", **log_fields)
     return KbSearchResult("none", [], not_on_file, used_embedding)
 
 

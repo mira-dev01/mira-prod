@@ -20,7 +20,7 @@ async def test_orchestrator_returns_sql_only_when_purpose_of_stay_absent(test_us
     assert result.options[0].spoken_name == "Pine"
 
 
-async def test_orchestrator_never_returns_more_than_three_options(test_user, db_session):
+async def test_orchestrator_returns_every_qualifying_option_not_just_three(test_user, db_session):
     properties = [
         Property(user_id=test_user.id, name=f"Unit{i}", base_price=1000 * i, max_guests=2, exophone=f"+9180{i:08d}")
         for i in range(1, 6)
@@ -30,7 +30,8 @@ async def test_orchestrator_never_returns_more_than_three_options(test_user, db_
 
     args = RecommendPropertiesArgs()
     result = await orchestrator.recommend_properties(db_session, args, test_user.id)
-    assert len(result.options) <= 3
+    assert [card.spoken_name for card in result.options] == [f"Unit{i}" for i in range(1, 6)]
+    assert result.presentation == "tiers"
 
 
 async def test_orchestrator_semantic_search_never_fires_for_pure_structured_query(test_user, db_session, monkeypatch):
@@ -168,11 +169,9 @@ async def test_recommend_properties_confidence_weak_for_combo_fallback(test_user
     assert result.recommendation_confidence == "weak"
 
 
-async def test_recommend_properties_diversifies_leader_across_calls_with_comparable_options(test_user, db_session):
-    """Phase 2.5 (documentation/agent-conversation-improvement.md), wired
-    end-to-end through orchestrator.recommend_properties: two comparably
-    priced properties, many distinct call_session_ids -- confirm real
-    variety in which one leads, not always the cheapest."""
+async def test_no_leader_rotation_now_that_every_qualifying_property_is_shown(test_user, db_session):
+    """Phase 2.5 rotated which comparably priced property LED before the list was cut to 3. Nothing is cut any more:
+    both are returned on every call whatever the call_session_id, and the spoken order is price, lowest first."""
     import uuid as uuid_module
 
     a = Property(user_id=test_user.id, name="A", base_price=5000, max_guests=2, exophone="+918011129201")
@@ -180,15 +179,11 @@ async def test_recommend_properties_diversifies_leader_across_calls_with_compara
     db_session.add_all([a, b])
     await db_session.commit()
 
-    leaders = set()
-    for _ in range(20):
-        args = RecommendPropertiesArgs()
+    for _ in range(10):
         result = await orchestrator.recommend_properties(
-            db_session, args, test_user.id, call_session_id=uuid_module.uuid4()
+            db_session, RecommendPropertiesArgs(), test_user.id, call_session_id=uuid_module.uuid4()
         )
-        leaders.add(result.options[0].spoken_name)
-
-    assert len(leaders) > 1
+        assert [card.spoken_name for card in result.ordered_options()] == ["A", "B"]
 
 
 async def test_recommend_properties_no_call_session_id_uses_stable_default_order(test_user, db_session):

@@ -368,8 +368,8 @@ def build_state_block_content(state: ConversationState, quality: "ConversationQu
             "an area again, and do not treat it as collected: say so plainly and offer one of the areas "
             "recommend_properties listed."
         )
-    if state.recommendations_shown:
-        names = ", ".join(o["name"] for o in state.recommendations_shown)
+    if state.named_recommendations():
+        names = ", ".join(o["name"] for o in state.named_recommendations())
         lines.append(f"Already recommended: {names}. Do not re-list these unless asked or something new is known.")
     # Phase 4F: negotiation_hint SUPERSEDES the plain quoted_price hint
     # below when the most recent price event was itself a negotiation --
@@ -412,7 +412,7 @@ def build_state_block_content(state: ConversationState, quality: "ConversationQu
     if goal_hint:
         lines.append(f"Current objective: {goal_hint}")
     if state.low_interest_pending:
-        shown = ", ".join(o["name"] for o in state.recommendations_shown)
+        shown = ", ".join(o["name"] for o in state.named_recommendations())
         lines.append(_LOW_INTEREST_HINT.format(shown=shown))
     if state.last_transcript_low_confidence:
         lines.append(_LOW_CONFIDENCE_HINT)

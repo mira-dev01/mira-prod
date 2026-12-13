@@ -6,10 +6,20 @@ together have low word overlap by construction).
 """
 
 import pytest
-from pipecat.frames.frames import LLMFullResponseEndFrame, LLMFullResponseStartFrame, LLMTextFrame
+from loguru import logger
+from pipecat.frames.frames import (
+    FunctionCallFromLLM,
+    FunctionCallsStartedFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
+)
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.tests.utils import run_test
 
 from app.voice.conversation_quality import ConversationQuality
+from app.voice.conversation_state import ConversationState
+from app.voice.repetition_guard import CUT_METADATA_KEY
 from app.voice.response_shape_guard import (
     ResponseShapeValidatorProcessor,
     count_greeting_openers,
@@ -334,3 +344,219 @@ async def test_processor_works_without_a_quality_object():
     down_frames, _ = await run_test(guard, frames_to_send=_response(_C3_TEXT))
 
     assert _spoken_text(down_frames) != ""
+
+
+# --- 2026-12-13: sub-3-word fragments left by an upstream cut, final-text log, options_not_spoken ---
+
+
+@pytest.fixture
+def log_lines():
+    lines: list[str] = []
+    handler_id = logger.add(lambda message: lines.append(message.record["message"]), level="INFO", format="{message}")
+    yield lines
+    logger.remove(handler_id)
+
+
+def _cut_response(*chunks: str) -> list:
+    """A response RepetitionGuardProcessor cut short: its end frame carries the marker."""
+    end = LLMFullResponseEndFrame()
+    end.metadata[CUT_METADATA_KEY] = True
+    return [LLMFullResponseStartFrame(), *[LLMTextFrame(c) for c in chunks], end]
+
+
+_TWO_OPTIONS = "The first option is Wisteria Way at 32,330 rupees. The second option is Nirvi at 38,160 rupees."
+
+
+@pytest.mark.asyncio
+async def test_a_lone_fragment_left_by_an_upstream_cut_is_not_spoken(log_lines):
+    """Live session 99cef32b: options 1 and 2, then a stray " The"."""
+    guard = ResponseShapeValidatorProcessor()
+
+    down_frames, _ = await run_test(guard, frames_to_send=_cut_response(_TWO_OPTIONS, " The"))
+
+    assert _spoken_text(down_frames) == _TWO_OPTIONS
+    assert any("dropping a sub-3-word trailing fragment" in line for line in log_lines)
+
+
+@pytest.mark.asyncio
+async def test_a_two_word_fragment_left_by_an_upstream_cut_is_not_spoken():
+    guard = ResponseShapeValidatorProcessor()
+
+    down_frames, _ = await run_test(guard, frames_to_send=_cut_response(_TWO_OPTIONS, " The third"))
+
+    assert _spoken_text(down_frames) == _TWO_OPTIONS
+
+
+@pytest.mark.asyncio
+async def test_a_three_word_trailing_piece_after_an_upstream_cut_is_still_flushed_as_is():
+    guard = ResponseShapeValidatorProcessor()
+
+    down_frames, _ = await run_test(guard, frames_to_send=_cut_response(_TWO_OPTIONS, " The third option"))
+
+    assert _spoken_text(down_frames) == _TWO_OPTIONS + " The third option"
+
+
+@pytest.mark.asyncio
+async def test_without_an_upstream_cut_a_short_trailing_piece_is_flushed_exactly_as_before():
+    guard = ResponseShapeValidatorProcessor()
+
+    down_frames, _ = await run_test(guard, frames_to_send=_response(_TWO_OPTIONS, " The"))
+
+    assert _spoken_text(down_frames) == _TWO_OPTIONS + " The"
+
+
+@pytest.mark.asyncio
+async def test_the_final_text_handed_to_tts_is_logged_once_per_response(log_lines):
+    guard = ResponseShapeValidatorProcessor()
+
+    await run_test(guard, frames_to_send=_response(_TWO_OPTIONS) + _response("How many guests will be staying with you?"))
+
+    final = [line for line in log_lines if line.startswith("response_shape_final_text")]
+    assert len(final) == 2
+    assert "words=17" in final[0] and "upstream_cut=False" in final[0]
+    assert _TWO_OPTIONS not in final[0]  # guest-facing text stays masked unless DIAGNOSTIC_LOG_TEXT=1
+
+
+def _call_started(name: str) -> FunctionCallsStartedFrame:
+    return FunctionCallsStartedFrame(
+        function_calls=[FunctionCallFromLLM(function_name=name, tool_call_id="tc_1", arguments={}, context=None)]
+    )
+
+
+async def _options_turn(state, spoken: str, *, tool_name="recommend_properties", returned=None, call=True) -> None:
+    """recommend_properties called -> its wrapper stores what it returned -> the next reply is spoken."""
+    guard = ResponseShapeValidatorProcessor(conversation_state=state)
+    direction = FrameDirection.DOWNSTREAM
+
+    async def drop(frame, direction=direction):
+        return None
+
+    guard.push_frame = drop
+    if call:
+        await guard.process_frame(_call_started(tool_name), direction)
+    if returned is not None:
+        state.record_recommendations(returned)  # what tools.py's recommend_properties wrapper does
+    for frame in _response(spoken):
+        await guard.process_frame(frame, direction)
+
+
+_RETURNED = [{"property_id": str(i), "name": name} for i, name in enumerate(["Wisteria Way", "Nirvi", "Sun View"])]
+
+
+@pytest.mark.asyncio
+async def test_options_not_spoken_warns_with_the_missing_names(log_lines):
+    state = ConversationState()
+
+    await _options_turn(state, _TWO_OPTIONS, returned=_RETURNED)
+
+    warning = [line for line in log_lines if line.startswith("options_not_spoken")]
+    assert len(warning) == 1
+    assert "missing=['Sun View']" in warning[0]
+
+
+@pytest.mark.asyncio
+async def test_options_not_spoken_is_silent_when_every_returned_name_was_spoken(log_lines):
+    state = ConversationState()
+
+    await _options_turn(state, _TWO_OPTIONS + " The third option is Sun View at 38,160 rupees.", returned=_RETURNED)
+
+    assert not any(line.startswith("options_not_spoken") for line in log_lines)
+
+
+@pytest.mark.asyncio
+async def test_options_not_spoken_is_silent_on_a_turn_that_did_not_call_recommend_properties(log_lines):
+    state = ConversationState()
+    state.record_recommendations(_RETURNED)
+
+    await _options_turn(state, "Sure, that works for me.", call=False)
+    await _options_turn(state, "Sure, that works for me.", tool_name="get_pricing")
+
+    assert not any(line.startswith("options_not_spoken") for line in log_lines)
+
+
+@pytest.mark.asyncio
+async def test_options_not_spoken_is_silent_when_the_search_returned_nothing_new(log_lines):
+    state = ConversationState()
+    state.record_recommendations(_RETURNED)  # from an EARLIER search; this call stores nothing
+
+    await _options_turn(state, "Sorry, nothing fits that budget.", returned=None)
+
+    assert not any(line.startswith("options_not_spoken") for line in log_lines)
+
+
+@pytest.mark.asyncio
+async def test_options_check_waits_for_the_first_reply_that_has_text(log_lines):
+    state = ConversationState()
+    guard = ResponseShapeValidatorProcessor(conversation_state=state)
+    down = FrameDirection.DOWNSTREAM
+
+    async def drop(frame, direction=down):
+        return None
+
+    guard.push_frame = drop
+    await guard.process_frame(_call_started("recommend_properties"), down)
+    state.record_recommendations(_RETURNED)
+    for frame in [LLMFullResponseStartFrame(), LLMFullResponseEndFrame()]:  # a tool-call-only response
+        await guard.process_frame(frame, down)
+    assert not any(line.startswith("options_not_spoken") for line in log_lines)
+
+    for frame in _response(_TWO_OPTIONS):
+        await guard.process_frame(frame, down)
+    assert any(line.startswith("options_not_spoken") and "Sun View" in line for line in log_lines)
+
+
+# --- 2026-12-13: every property is offered; a tier overview names only the first few per tier ---
+
+_TWELVE = [
+    {"property_id": str(i), "name": f"Villa {i:02d}", "name_aloud": i % 4 == 0}  # 0, 4, 8 are the ones named aloud
+    for i in range(12)
+]
+
+
+@pytest.mark.asyncio
+async def test_options_not_spoken_expects_only_the_named_subset_in_a_tier_overview(log_lines):
+    state = ConversationState()
+
+    await _options_turn(
+        state,
+        "I have twelve places in three price ranges, such as Villa 00, Villa 04 and Villa 08. What is your budget?",
+        returned=_TWELVE,
+    )
+
+    assert not any(line.startswith("options_not_spoken") for line in log_lines)
+
+
+@pytest.mark.asyncio
+async def test_options_not_spoken_still_warns_when_a_name_the_overview_asked_for_is_missing(log_lines):
+    state = ConversationState()
+
+    await _options_turn(
+        state,
+        "I have twelve places in three price ranges, such as Villa 00 and Villa 04. What is your budget?",
+        returned=_TWELVE,
+    )
+
+    warning = [line for line in log_lines if line.startswith("options_not_spoken")]
+    assert len(warning) == 1
+    assert "missing=['Villa 08']" in warning[0] and "expected=3" in warning[0]
+
+
+@pytest.mark.asyncio
+async def test_options_not_spoken_expects_every_name_for_ten_or_fewer_options(log_lines):
+    state = ConversationState()
+    ten = [{"property_id": str(i), "name": f"Villa {i:02d}", "name_aloud": True} for i in range(10)]
+    spoken = "On the lower end we have " + ", ".join(f"Villa {i:02d}" for i in range(9)) + ". What is your budget?"
+
+    await _options_turn(state, spoken, returned=ten)
+
+    warning = [line for line in log_lines if line.startswith("options_not_spoken")]
+    assert len(warning) == 1 and "missing=['Villa 09']" in warning[0]
+
+
+@pytest.mark.asyncio
+async def test_options_recorded_without_a_name_aloud_flag_are_all_expected(log_lines):
+    state = ConversationState()
+
+    await _options_turn(state, _TWO_OPTIONS, returned=_RETURNED)  # _RETURNED carries no name_aloud key
+
+    assert any("missing=['Sun View']" in line for line in log_lines if line.startswith("options_not_spoken"))

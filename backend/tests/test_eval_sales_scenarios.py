@@ -20,10 +20,11 @@ EVAL_DIR = Path(__file__).resolve().parents[1] / "eval"
 SCENARIOS = sorted((EVAL_DIR / "scenarios" / "sales_conversation").glob("*.yaml"))
 
 
-def test_there_is_one_scenario_for_each_of_the_five_sales_cases():
+def test_there_is_one_scenario_for_each_sales_case():
     assert [p.stem for p in SCENARIOS] == [
         "around_figure_gives_options_near_it",
         "cheap_stay_stays_in_one_band",
+        "every_option_is_offered_in_price_tiers",
         "keen_guest_is_not_offered_the_handoff",
         "low_interest_gets_the_pictures_offer",
         "misheard_city_is_asked_not_denied",
