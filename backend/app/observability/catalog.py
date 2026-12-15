@@ -37,10 +37,6 @@ class ServiceDef:
     critical: Callable[[], bool] = field(default=lambda: False)
 
 
-def _llm_is(provider: str) -> Callable[[], bool]:
-    return lambda: settings.llm_provider == provider
-
-
 SERVICES: dict[str, ServiceDef] = {
     s.key: s
     for s in [
@@ -80,23 +76,14 @@ SERVICES: dict[str, ServiceDef] = {
             "ai",
             "Live-call LLM. Per-model 1-token probe every 60s + every real completion.",
             configured=lambda: bool(settings.groq_api_key),
-            critical=_llm_is("groq"),
+            critical=lambda: True,
         ),
         ServiceDef(
             "openrouter",
-            "OpenRouter",
+            "OpenRouter (embeddings)",
             "ai",
-            "Embeddings, post-call LLM and the last-resort live-call fallback.",
+            "Embeddings only (knowledge-base search). Down = search falls back to keyword matching.",
             configured=lambda: bool(settings.openrouter_api_key),
-            critical=_llm_is("openrouter"),
-        ),
-        ServiceDef(
-            "anthropic",
-            "Anthropic",
-            "ai",
-            "Only used when LLM_PROVIDER=anthropic.",
-            configured=lambda: bool(settings.anthropic_api_key),
-            critical=_llm_is("anthropic"),
         ),
         ServiceDef(
             "exotel",

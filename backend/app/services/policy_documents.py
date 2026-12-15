@@ -381,8 +381,7 @@ async def _call_groq_for_rules(prompt: str) -> str:
 async def _call_text_llm(prompt: str) -> str:
     from app.services.negotiation_policy_service import call_configured_llm_for_json
 
-    use_groq = bool(settings.groq_api_key) and not (settings.llm_provider == "anthropic" and settings.anthropic_api_key)
-    call = _call_groq_for_rules(prompt) if use_groq else call_configured_llm_for_json(
+    call = _call_groq_for_rules(prompt) if settings.groq_api_key else call_configured_llm_for_json(
         prompt, PolicyParseError("Reading documents isn't set up yet (no AI provider is configured).")
     )
     return await asyncio.wait_for(call, LLM_TIMEOUT_SECONDS)

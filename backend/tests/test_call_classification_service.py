@@ -62,7 +62,6 @@ def test_parse_classification_response_rejects_non_json():
 
 
 async def test_classify_call_uses_llm_fallback_result(monkeypatch):
-    monkeypatch.setattr(svc.settings, "llm_provider", "groq")
     monkeypatch.setattr(svc.settings, "groq_api_key", "test-key")
 
     async def _fake_call_llm_with_fallback(transcript):

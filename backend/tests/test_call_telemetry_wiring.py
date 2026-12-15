@@ -76,7 +76,6 @@ async def test_live_call_telemetry_reaches_db_and_admin_panel(db_session, test_c
     tap = BotSpeechTap(context)
     metrics = CallMetricsCollector(
         groq_models=settings.groq_models,
-        openrouter_model=settings.openrouter_model,
         tts_model=settings.sarvam_tts_model,
     )
     # A guard firing during the call, as a validator would record it.

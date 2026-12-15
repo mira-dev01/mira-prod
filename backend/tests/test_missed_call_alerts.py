@@ -243,7 +243,7 @@ async def test_a_call_left_stuck_is_swept_up_and_raised(sent, test_user, test_pr
 
 
 def test_the_metrics_collector_can_tell_whether_mira_ever_answered():
-    collector = CallMetricsCollector(groq_models=[], openrouter_model="x")
+    collector = CallMetricsCollector(groq_models=[])
     assert (collector.user_turns, collector.bot_replies) == (0, 0)
     collector._observe(UserStoppedSpeakingFrame())
     collector._observe(UserStoppedSpeakingFrame())

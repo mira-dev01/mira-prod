@@ -235,7 +235,7 @@ class _Clock:
 
 
 def _collector(clock):
-    return CallMetricsCollector(groq_models=GROQ, openrouter_model="m", tts_model="t", clock=clock)
+    return CallMetricsCollector(groq_models=GROQ, tts_model="t", clock=clock)
 
 
 def _finalize(collector):

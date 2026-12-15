@@ -26,9 +26,9 @@ services, for the same reason app/services/negotiation_policy_service.py
 isn't: those are wired for the streaming, function-calling voice pipeline
 and aren't a fit for a single one-shot JSON-extraction call after the call
 has already ended. This copies negotiation_policy_service.py's pattern --
-the same provider SDKs directly, one-model-then-fallback -- since a
-low-frequency, per-call classification call needs exactly the same shape of
-thing.
+the Groq SDK directly, walking the same model chain the voice call uses
+(llm_clients.post_call_groq_json) -- since a low-frequency, per-call
+classification call needs exactly the same shape of thing.
 """
 
 import asyncio
@@ -37,7 +37,6 @@ import logging
 
 from app.config import settings
 from app.integrations import llm_clients
-from app.services import usage_meter
 from app.schemas.call_classification import CallType, ClassificationResult
 
 logger = logging.getLogger(__name__)
@@ -119,60 +118,12 @@ def _parse_classification_response(raw_text: str) -> ClassificationResult:
     return ClassificationResult(call_type=call_type, confidence=confidence, reason=reason)  # type: ignore[arg-type]
 
 
-async def _call_groq(prompt: str) -> str:
-    client = llm_clients.post_call_groq_client()
-    model = llm_clients.post_call_groq_model()
-    response = await client.chat.completions.create(
-        model=model,
-        messages=[{"role": "user", "content": prompt}],
-        response_format={"type": "json_object"},
-    )
-    usage_meter.record_llm_response_usage("groq", response, model=model, purpose="call_classification")
-    return response.choices[0].message.content or ""
-
-
-async def _call_anthropic(prompt: str) -> str:
-    client = llm_clients.anthropic_client()
-    response = await client.messages.create(
-        model=settings.anthropic_model,
-        max_tokens=256,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    usage_meter.record_llm_response_usage(
-        "anthropic", response, model=settings.anthropic_model, purpose="call_classification"
-    )
-    return "".join(block.text for block in response.content if block.type == "text")
-
-
-async def _call_openrouter(prompt: str) -> str:
-    client = llm_clients.openrouter_client()
-    response = await client.chat.completions.create(
-        model=settings.openrouter_model,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    usage_meter.record_llm_response_usage(
-        "openrouter", response, model=settings.openrouter_model, purpose="call_classification"
-    )
-    return response.choices[0].message.content or ""
-
-
 async def _call_llm_with_fallback(transcript: str) -> str:
-    prompt = _CLASSIFICATION_PROMPT + transcript
-
-    if settings.llm_provider == "anthropic" and settings.anthropic_api_key:
-        return await _call_anthropic(prompt)
-    if settings.groq_api_key:
-        try:
-            return await _call_groq(prompt)
-        except Exception as exc:
-            # A Groq 429/outage must not be the end of it when another provider is
-            # configured: try it before giving up (the caller degrades to UNKNOWN on failure).
-            if not settings.openrouter_api_key:
-                raise
-            logger.warning("post-call Groq request failed (%s: %s); falling back to OpenRouter", type(exc).__name__, exc)
-    if settings.openrouter_api_key:
-        return await _call_openrouter(prompt)
-    raise CallClassificationError("No LLM provider is configured (GROQ_API_KEY/ANTHROPIC_API_KEY/OPENROUTER_API_KEY)")
+    """Groq only: tries each model of the post-call chain (llm_clients.post_call_groq_models)
+    until one answers. If they all fail the error propagates and classify_call degrades to UNKNOWN."""
+    if not (settings.post_call_groq_api_key or settings.groq_api_key):
+        raise CallClassificationError("No LLM provider is configured (GROQ_API_KEY)")
+    return await llm_clients.post_call_groq_json(_CLASSIFICATION_PROMPT + transcript, purpose="call_classification")
 
 
 async def classify_call(transcript: str | None, duration_seconds: float | None) -> ClassificationResult:

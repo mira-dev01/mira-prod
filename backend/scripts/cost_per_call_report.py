@@ -21,7 +21,7 @@ from app.database import AsyncSessionLocal
 from app.services.admin_monitor_service import ACCOUNTS, DEFAULT_USD_INR, SERVICE_TO_ACCOUNT
 
 MAX_CALL_MINUTES = 30
-IN_CALL_SERVICES = ("groq", "openrouter", "anthropic", "sarvam_stt", "sarvam_tts", "twilio_voice")
+IN_CALL_SERVICES = ("groq", "openrouter", "sarvam_stt", "sarvam_tts", "twilio_voice")
 
 
 def inr(account: str, model: str | None, unit: str, quantity: float) -> float:

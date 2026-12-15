@@ -22,7 +22,7 @@ openpyxl>=3.1,<4.0
 # Encrypts each host's Razorpay secret at rest (app/utils/secrets.py). Used directly,
 # so it is pinned here rather than relying on it arriving through another package.
 cryptography>=42.0
-pipecat-ai[websocket,webrtc,anthropic,groq,sarvam]==1.6.0
+pipecat-ai[websocket,webrtc,groq,sarvam]==1.6.0
 # Pinned exactly to 1.6.0 (2026-10-27): the >=1.5.0,<2.0 range let Railway
 # rebuild onto a much newer release whose Silero VAD/Exotel serializer
 # internals differ from what this code was written and tested against

@@ -294,7 +294,6 @@ async def test_a_failed_state_read_never_blocks_the_hangup(monkeypatch):
 
 
 async def test_the_embedding_route_is_pinged_even_when_groq_is_the_llm(monkeypatch):
-    monkeypatch.setattr(settings, "llm_provider", "groq")
     monkeypatch.setattr(settings, "groq_api_key", None)
     monkeypatch.setattr(settings, "openrouter_api_key", SECRET_KEY)
     pings = []
@@ -326,7 +325,6 @@ async def test_a_rejected_embedding_key_shows_openrouter_down_on_the_health_page
 
 
 async def test_no_embedding_ping_without_a_key(monkeypatch):
-    monkeypatch.setattr(settings, "llm_provider", "groq")
     monkeypatch.setattr(settings, "groq_api_key", None)
     monkeypatch.setattr(settings, "openrouter_api_key", None)
     called = []

@@ -16,6 +16,24 @@ async def test_create_two_properties_with_blank_exophone(client, auth_headers):
     assert second.json()["exophone"] is None
 
 
+async def test_two_saves_claiming_one_number_get_a_409_not_a_server_error(client, auth_headers, monkeypatch):
+    """The pre-check can't close the race between two simultaneous saves, so the database's unique
+    constraint is the backstop. It must come back as a plain 409 the form can show, not a 500."""
+    from app.api.v1 import properties
+
+    async def pre_check_misses_the_race(db, values, *, exclude_id=None):
+        return None
+
+    monkeypatch.setattr(properties, "_ensure_numbers_free", pre_check_misses_the_race)
+    payload = {"name": "P1", "base_price": 1000, "max_guests": 2, "exophone": "+918000000001"}
+    assert (await client.post("/api/v1/properties", json=payload, headers=auth_headers)).status_code == 201
+
+    clash = await client.post("/api/v1/properties", json={**payload, "name": "P2"}, headers=auth_headers)
+
+    assert clash.status_code == 409
+    assert clash.json()["detail"] == "That number was just assigned to another property. Try a different one."
+
+
 async def test_update_property_with_blank_fields_does_not_500(client, auth_headers, test_property):
     payload = {
         "name": test_property.name,

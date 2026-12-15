@@ -168,10 +168,9 @@ Deployment: backend on Railway (`dev` and `production` environments, each with i
 | Var | Notes |
 |---|---|
 | `DATABASE_URL` | Auto-rewritten to `postgresql+asyncpg://` scheme on startup. Railway `dev`: Supabase **session-mode** pooler (port 5432); `production`: Neon — see `DB_POOL_*` below for sizing |
-| `LLM_PROVIDER` | `groq` (default) / `anthropic` / `openrouter` |
+| `EMBEDDING_MODEL` / `EMBEDDING_PROVIDER` | Embedding model (default `openai/text-embedding-3-small`) and provider (only `openrouter`). OpenRouter is used for **embeddings only** — every chat/completion call goes to Groq; `OPENROUTER_API_KEY` is the embeddings key |
 | `GROQ_MODEL` | Configured default/first choice, `openai/gpt-oss-120b` |
-| `GROQ_MODELS` | JSON-array string; the fallback chain `_build_llm()` walks — see [docs/agents.md](docs/agents.md) |
-| `OPENROUTER_MODEL` | Used when `LLM_PROVIDER=openrouter`; last-resort fallback otherwise |
+| `GROQ_MODELS` | JSON-array string; the fallback chain `_build_llm()` walks for live calls, and that post-call classification/summary also walk — see [docs/agents.md](docs/agents.md) |
 | `TURN_URL` | Primary TURN relay (UDP). Must start with `turn:`/`turns:` — validated at startup. Leave unset if no TURN server. |
 | `TURN_URL_TLS` | Optional TURNS-over-TCP:443 relay for mobile networks that block UDP. Same username/credential as `TURN_URL`. |
 | `TURN_USERNAME` / `TURN_CREDENTIAL` | Required if any `TURN_URL*` is set |

@@ -118,7 +118,6 @@ class Settings(BaseSettings):
     clerk_publishable_key: str | None = None
     clerk_dev_org_id: str | None = None
 
-    llm_provider: Literal["groq", "anthropic", "openrouter"] = "groq"
     groq_api_key: str | None = None
     # llama-3.3-70b-versatile was deprecated by Groq on 2026-06-17;
     # openai/gpt-oss-120b is Groq's recommended replacement.
@@ -131,7 +130,7 @@ class Settings(BaseSettings):
     post_call_groq_api_key: str | None = None
     # At most this many post-call LLM requests at once per process.
     post_call_llm_max_concurrency: int = 2
-    # Fallback chain tried in order when llm_provider="groq". groq_model
+    # Fallback chain tried in order (voice calls, and post-call classification/summary). groq_model
     # (above) stays as the configured default/first choice -- this list is
     # what _build_llm() in app/voice/pipeline.py actually walks, skipping any
     # model app/main.py's periodic health check has marked down (e.g. from a
@@ -146,14 +145,16 @@ class Settings(BaseSettings):
     # others. Each must support function calling, required for our tools
     # (app/voice/tools.py) -- don't add a model here without confirming that.
     # Only gpt-oss gets reasoning_effort/reasoning_format (see pipeline.py).
+    # Post-call classification/summary walk the same chain in JSON mode (checked live 2026-12-15: all three
+    # return valid JSON; a rare 400 json_validate_failed from a model just moves on to the next one).
     groq_models: list[str] = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
-    anthropic_api_key: str | None = None
-    anthropic_model: str = "claude-sonnet-4-6"
-    # OpenRouter (https://openrouter.ai) -- one account/balance, swap models
-    # by changing openrouter_model alone (e.g. "openai/gpt-4.1",
-    # "anthropic/claude-sonnet-4.6"), no new integration code per model.
+    # OpenRouter (https://openrouter.ai) is used for EMBEDDINGS ONLY. No chat or
+    # completion request may ever reach it (guarded by
+    # tests/test_openrouter_embeddings_only.py); every LLM call goes to Groq.
     openrouter_api_key: str | None = None
-    openrouter_model: str = "openai/gpt-4.1"
+    # Only "openrouter" serves embeddings today (Groq has no embeddings endpoint).
+    embedding_provider: Literal["openrouter"] = "openrouter"
+    embedding_model: str = "openai/text-embedding-3-small"
 
     # Bright Data Web Scraper API (Airbnb dataset gd_ld7ll037kqy322v05) --
     # onboarding's "import from Airbnb" flow. Their Airbnb product takes
@@ -655,7 +656,7 @@ class Settings(BaseSettings):
     #   low-interest "send the pictures and prices" hand-off. Off = the search and the replies run as before.
     relationship_warmth_enabled: bool = True
     sales_conversation_enabled: bool = True
-    # Sampling temperature for the voice LLM (Groq and OpenRouter paths). A
+    # Sampling temperature for the voice LLM (Groq). A
     # lower value makes the model less likely to improvise detail the knowledge
     # base doesn't contain -- a secondary mitigation, behind search_faq's
     # fact-only results and the grounding guard. 0.5 is a starting point that

@@ -224,7 +224,7 @@ llm_health: dict[str, dict] = {}
 
 
 async def _check_llm_health() -> None:
-    # OpenRouter (and Groq) cold-starts its routing to the model backend on
+    # Groq (and the OpenRouter embedding route) cold-starts its routing to the model backend on
     # the first request after idle -- on a free-tier host this adds 5-8s to the first
     # real call. Firing a 1-token ping keeps the route warm and, for Groq,
     # doubles as a per-model health/rate-limit check: a 429 (e.g. gpt-oss-120b
@@ -235,16 +235,16 @@ async def _check_llm_health() -> None:
     # in settings.groq_models, instead of every call re-discovering the same
     # 429 via multi-second retry/backoff. Failures are non-fatal; the app
     # still starts and callers still get a response via the next model down
-    # the chain (or OpenRouter, as the last resort).
+    # the chain.
     # The probe's own requests aren't real traffic -- the result is folded
-    # into the Groq/OpenRouter health state explicitly below instead.
+    # into the Groq/OpenRouter-embeddings health state explicitly below instead.
     with health.suppress_passive():
         await _ping_llm_routes()
     probes.record_llm_health(llm_health)
 
 
 async def _ping_llm_routes() -> None:
-    if settings.llm_provider == "groq" and settings.groq_api_key:
+    if settings.groq_api_key:
         # Shared client (llm_clients.PROBE: short timeout, no hidden retries) --
         # a real measurement of the route, and no per-minute client to close.
         client = llm_clients.groq_client(llm_clients.PROBE)
@@ -277,37 +277,9 @@ async def _ping_llm_routes() -> None:
                 }
                 logger.warning("LLM health check failed for groq/%s (non-fatal): %s", model, e)
 
-    if settings.llm_provider == "openrouter" and settings.openrouter_api_key:
-        started = time.monotonic()
-        client = llm_clients.openrouter_client(llm_clients.PROBE)
-        extra = {"reasoning_effort": "low"} if "gpt-oss" in settings.openrouter_model else {}
-        key = f"openrouter/{settings.openrouter_model}"
-        try:
-            await client.chat.completions.create(
-                model=settings.openrouter_model,
-                messages=[{"role": "user", "content": "hi"}],
-                max_tokens=1,
-                extra_body=extra,
-            )
-            llm_health[key] = {
-                "ok": True,
-                "latency_s": round(time.monotonic() - started, 3),
-                "checked_at": datetime.now(timezone.utc).isoformat(),
-                "error": None,
-            }
-            logger.info("LLM health OK (%s, %.2fs)", key, llm_health[key]["latency_s"])
-        except Exception as e:
-            llm_health[key] = {
-                "ok": False,
-                "latency_s": None,
-                "checked_at": datetime.now(timezone.utc).isoformat(),
-                "error": str(e),
-            }
-            logger.warning("LLM health check failed for %s (non-fatal): %s", key, e)
-
-    # The embedding route is a separate OpenRouter route from chat and was never warmed: the first KB question after
-    # idle paid its cold start inside search_faq's 1 s budget and fell back to lexical-only matching. Pinged whatever
-    # LLM_PROVIDER is (embeddings only exist on OpenRouter), straight to the provider (no cache, no usage metering).
+    # OpenRouter serves embeddings only (Groq has no embeddings endpoint), so this is the only OpenRouter route we ping:
+    # the first KB question after idle paid its cold start inside search_faq's 1 s budget and fell back to
+    # lexical-only matching. Straight to the provider (no cache, no usage metering).
     if settings.openrouter_api_key:
         result = await embedding_service.probe()
         llm_health["openrouter/embedding"] = {

@@ -58,8 +58,8 @@ Code already enforces many things the prompt also states: repetition_guard, esca
 
 ### 1.4 Which model does the embedding call use? (checked in code)
 You noticed an LLM model name where an embedding model should be. The code already does what you suggest:
-- `services/embedding_service.py` sets `EMBEDDING_MODEL = "openai/text-embedding-3-small"` and calls `client.embeddings.create(model=EMBEDDING_MODEL, ...)` on the **OpenRouter** client with the `EMBEDDING` profile (10 s timeout, no retries). Groq serves the chat models only; it has no embeddings endpoint.
-- The LLM name you saw is most likely `OPENROUTER_MODEL=openai/gpt-oss-120b` in `backend/.env`, which is the **chat** fallback model, or chat requests in the OpenRouter activity page. That variable is not used for embeddings.
+- `services/embedding_service.py` sets `EMBEDDING_MODEL = "openai/text-embedding-3-small"` and calls `client.embeddings.create(model=EMBEDDING_MODEL, ...)` on the **OpenRouter** client with the `EMBEDDING` profile (10 s timeout, no retries). Groq serves the chat models only; it has no embeddings endpoint. **Updated 2026-12-15:** the model is now `settings.embedding_model` (`EMBEDDING_MODEL`, same default), not a module constant.
+- The LLM name you saw is most likely `OPENROUTER_MODEL=openai/gpt-oss-120b` in `backend/.env`, which is the **chat** fallback model, or chat requests in the OpenRouter activity page. That variable is not used for embeddings. **Updated 2026-12-15:** `OPENROUTER_MODEL` and the OpenRouter chat fallback were removed; OpenRouter now serves embeddings only, so no chat request can show in its activity page.
 - What is missing is proof. No log line records the model requested, the model the provider answered with, or the vector length. `get_embedding` also returns `None` **silently** (no log) when `OPENROUTER_API_KEY` is empty. L1 adds that proof (expected: model `openai/text-embedding-3-small`, vector length 1536).
 
 Two things to know about the key change:
@@ -97,7 +97,7 @@ Log rules for every task below:
 ### L1 Embeddings (`emb.`)
 Files: `services/embedding_service.py`, `integrations/llm_clients.py`, `main.py` (startup).
 Lines:
-- At startup: `emb.config model=<EMBEDDING_MODEL> provider=openrouter key_present=<bool> key_tail=<last4> chat_fallback_model=<OPENROUTER_MODEL> timeout_s=<> retries=<>`.
+- At startup: `emb.config model=<EMBEDDING_MODEL setting> provider=<EMBEDDING_PROVIDER setting> key_present=<bool> key_tail=<last4> timeout_s=<> retries=<>`.
 - At startup (background, never blocks boot): one live `get_embedding("ping")` logging `emb.selftest ok=<bool> status=<http or exc> dims=<len> served_model=<response.model> ms=<>`. Expected: ok=True, dims=1536, served_model contains `text-embedding-3-small`. A chat model name or a different length here is the answer to your question.
 - Every request: `emb.request cache=<hit|miss> model=<requested> served_model=<response.model> dims=<len> ms=<> call=<id>`.
 - Every failure: `emb.fail exc=<class> http_status=<> body=<300 chars> ms=<> model=<>` (today only a bare `logger.exception` with the query text).

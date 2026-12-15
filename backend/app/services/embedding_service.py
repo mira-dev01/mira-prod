@@ -1,10 +1,10 @@
 """Text embeddings for Knowledge Memory's semantic FAQ-gap dedup
-(memory-architecture-plan.md section 3.1). Backed by OpenRouter --
-confirmed via a real API call that neither Groq nor Anthropic (the other
-two configured LLM providers in this codebase) serve an embeddings
-endpoint at all, while OpenRouter does and is already a funded, configured
-provider here (see pipeline.py's LLM fallback chain). No new provider
-credential was introduced for this.
+(memory-architecture-plan.md section 3.1). Backed by OpenRouter -- Groq,
+the only LLM provider in this codebase, has no embeddings endpoint, while
+OpenRouter does. So OpenRouter is used for embeddings ONLY: every embedding
+request in the codebase goes through this module, and OpenRouter never
+receives a chat request. The model and provider come from
+settings.embedding_model / settings.embedding_provider.
 
 Embeddings are computed once, at write time (when an UnansweredQuestion or
 verified FaqEntry is created), and stored as a plain JSONB float array --
@@ -29,8 +29,6 @@ from app.utils import background
 from app.utils.diag_log import key_tail
 
 logger = logging.getLogger(__name__)
-
-EMBEDDING_MODEL = "openai/text-embedding-3-small"
 
 # Empirically validated (2026-07-14) against 10 real question pairs using
 # this exact model: genuine paraphrases ("is there parking" / "where can I
@@ -57,10 +55,10 @@ def _embedding_cache_key(text: str) -> str:
     """Cache key for one text: case- and whitespace-insensitive (an embedding
     captures meaning, not surface formatting, so "Romantic  Getaway " and
     "romantic getaway" share an entry) and scoped to the model so changing
-    EMBEDDING_MODEL can never serve vectors from the old one."""
+    settings.embedding_model can never serve vectors from the old one."""
     normalized = " ".join(text.lower().split())
     digest = hashlib.sha256(normalized.encode()).hexdigest()
-    return f"embedding:{EMBEDDING_MODEL}:{digest}"
+    return f"embedding:{settings.embedding_model}:{digest}"
 
 
 def _error_fields(exc: Exception) -> tuple[str, str]:
@@ -74,11 +72,11 @@ def log_config() -> None:
     """One `emb.config` line at startup: which model and key the embedding path will use. Never logs the key itself."""
     profile = llm_clients.EMBEDDING
     logger.info(
-        "emb.config model=%s provider=openrouter key_present=%s key_tail=%s chat_fallback_model=%s timeout_s=%s retries=%s",
-        EMBEDDING_MODEL,
+        "emb.config model=%s provider=%s key_present=%s key_tail=%s timeout_s=%s retries=%s",
+        settings.embedding_model,
+        settings.embedding_provider,
         bool(settings.openrouter_api_key),
         key_tail(settings.openrouter_api_key),
-        settings.openrouter_model,
         profile.timeout_seconds,
         profile.max_retries,
     )
@@ -93,7 +91,7 @@ async def probe(text: str = "ping") -> dict:
         return {"ok": False, "status": "no_key", "dims": 0, "served_model": None, "ms": 0, "error": "OPENROUTER_API_KEY is not set"}
     try:
         client = llm_clients.openrouter_client(llm_clients.EMBEDDING)
-        response = await client.embeddings.create(model=EMBEDDING_MODEL, input=text)
+        response = await client.embeddings.create(model=settings.embedding_model, input=text)
         vector = response.data[0].embedding
     except Exception as exc:
         status, body = _error_fields(exc)
@@ -149,24 +147,24 @@ async def get_embedding(text: str) -> list[float] | None:
     if cached is not None:
         logger.info(
             "emb.request cache=hit model=%s served_model=- dims=%s ms=%d",
-            EMBEDDING_MODEL, len(cached), (time.monotonic() - started) * 1000,
+            settings.embedding_model, len(cached), (time.monotonic() - started) * 1000,
         )
         return cached
     try:
         client = llm_clients.openrouter_client(llm_clients.EMBEDDING)
-        response = await client.embeddings.create(model=EMBEDDING_MODEL, input=text)
-        usage_meter.record_llm_response_usage("openrouter", response, model=EMBEDDING_MODEL, purpose="embedding")
+        response = await client.embeddings.create(model=settings.embedding_model, input=text)
+        usage_meter.record_llm_response_usage("openrouter", response, model=settings.embedding_model, purpose="embedding")
         embedding = response.data[0].embedding
     except Exception as exc:
         status, body = _error_fields(exc)
         logger.warning(
             "emb.fail exc=%s http_status=%s body=%r ms=%d model=%s text_len=%d",
-            type(exc).__name__, status, body, (time.monotonic() - started) * 1000, EMBEDDING_MODEL, len(text or ""),
+            type(exc).__name__, status, body, (time.monotonic() - started) * 1000, settings.embedding_model, len(text or ""),
         )
         return None
     logger.info(
         "emb.request cache=miss model=%s served_model=%s dims=%s ms=%d",
-        EMBEDDING_MODEL, getattr(response, "model", None) or "-", len(embedding), (time.monotonic() - started) * 1000,
+        settings.embedding_model, getattr(response, "model", None) or "-", len(embedding), (time.monotonic() - started) * 1000,
     )
     await redis_client.cache_set_json(cache_key, embedding, _EMBEDDING_CACHE_TTL_SECONDS)
     return embedding

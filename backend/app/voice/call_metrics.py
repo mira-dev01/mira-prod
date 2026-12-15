@@ -72,18 +72,14 @@ class UsageRow:
     model: str | None = None
 
 
-def _provider_for(processor: str, model: str | None, groq_models: list[str], openrouter_model: str) -> str:
+def _provider_for(processor: str, model: str | None, groq_models: list[str]) -> str:
     """Bills tokens to the provider that actually served them. Model id is
     checked first because _FallbackGroqLLMService's processor name stays the
     same whichever Groq model it fell back to."""
     if model and model in groq_models:
         return "groq"
-    if model and model == openrouter_model:
-        return "openrouter"
-    name = processor.lower()
-    for provider in ("groq", "openrouter", "anthropic"):
-        if provider in name:
-            return provider
+    if "groq" in processor.lower():
+        return "groq"
     return "llm_other"
 
 
@@ -124,13 +120,11 @@ class CallMetricsCollector(FrameProcessor):
         self,
         *,
         groq_models: list[str],
-        openrouter_model: str,
         tts_model: str | None = None,
         clock: Callable[[], float] = time.monotonic,
     ):
         super().__init__()
         self._groq_models = list(groq_models)
-        self._openrouter_model = openrouter_model
         self._tts_model = tts_model
         # NOT self._clock -- FrameProcessor sets its own _clock (a pipecat
         # SystemClock) when the pipeline starts, which silently replaced it.
@@ -223,7 +217,7 @@ class CallMetricsCollector(FrameProcessor):
                 if report == last_report and now - last_at <= DUPLICATE_USAGE_WINDOW_SECONDS:
                     return
             self._last_llm_usage = (report, now)
-            provider = _provider_for(data.processor, data.model, self._groq_models, self._openrouter_model)
+            provider = _provider_for(data.processor, data.model, self._groq_models)
             bucket = self._llm[(provider, data.model)]
             bucket["prompt_tokens"] += data.value.prompt_tokens or 0
             bucket["completion_tokens"] += data.value.completion_tokens or 0

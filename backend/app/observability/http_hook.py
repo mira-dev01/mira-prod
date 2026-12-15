@@ -2,7 +2,7 @@
 
 Nearly every external dependency here is reached over httpx -- directly
 (Twilio, Resend, Exotel, SearchApi, Bright Data, Clerk, billing lookups) or
-underneath an SDK (the groq/openai/anthropic SDKs all use httpx). Wrapping
+underneath an SDK (the groq/openai SDKs both use httpx). Wrapping
 httpx's send() once classifies each request by host and records it, so a
 new call site is covered automatically instead of needing its own
 try/except-and-record.
@@ -27,7 +27,6 @@ _installed = False
 _EXACT_HOSTS = {
     "api.groq.com": "groq",
     "openrouter.ai": "openrouter",
-    "api.anthropic.com": "anthropic",
     "api.resend.com": "resend",
     "www.searchapi.io": "searchapi",
     "api.brightdata.com": "bright_data",

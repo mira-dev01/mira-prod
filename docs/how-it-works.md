@@ -280,7 +280,7 @@ Host sees: dashboard Live Requests (Notification rows) + WhatsApp (if
 |---|---|
 | **Deterministic** | Pricing math (`pricing_engine.py`), date anchoring (`_today_anchor`), availability (`calendar_service.py`), property filtering/ranking (`retrieval/`), which tool result gets spoken verbatim vs. overridden (all pipeline guards, see `docs/agents.md`), turn-end timing (`turn_strategies.py`), silence/hangup timers, `conversation_goal`/`closing_state` derivation, ₹0-price refusal, phone-digit-count sanity check |
 | **LLM-driven** | Which tool to call and when, how to phrase everything spoken, scope/decline judgment ("is this caller relevant"), language mirroring (passive detection is code — `LanguageSyncProcessor` — but the *reply*-language choice is the model's), extracting structured slot values out of free-form guest speech before calling a tool, lead-temperature judgment |
-| **One-shot LLM, post-call only** | `call_classification_service.classify_call`, `call_summary_service.summarize_call` — not built on the streaming pipeline at all, same Groq→Anthropic→OpenRouter fallback, run once after the guest has already hung up, over the full transcript |
+| **One-shot LLM, post-call only** | `call_classification_service.classify_call`, `call_summary_service.summarize_call` — not built on the streaming pipeline at all, same Groq model chain (`settings.groq_models`) as the live call, run once after the guest has already hung up, over the full transcript |
 
 The dominant design pattern across this whole codebase: **the LLM decides intent and phrasing; code decides and verifies fact.** Every one of the pipeline guards exists specifically because a "trust the prompt" version of that fact-check failed on a real call — this is the single most load-bearing architectural principle to preserve in any future change (see Refactoring Plan's guardrails).
 
@@ -327,7 +327,7 @@ backend/app/
 │           ├── filter_builder.py, sql_search.py, semantic_search.py
 │           ├── ranking.py, context_builder.py, formatter.py
 ├── integrations/             external API clients (Exotel, Twilio, Resend email, iCal, SearchApi…)
-│   ├── llm_clients.py        shared Groq/Anthropic/OpenRouter clients, time limits, post-call quota controls
+│   ├── llm_clients.py        shared Groq/OpenRouter(embeddings-only) clients, time limits, post-call model chain and quota controls
 │   ├── redis_client.py       TTL cache (fails open)            ┐ three Redis modules,
 │   ├── redis_lease_client.py CallCoordinator leases            │ three deliberately
 │   └── redis_signal_client.py pub/sub (Take Call → live call)  ┘ different failure contracts

@@ -80,7 +80,7 @@ after the second consecutive nudge goes unanswered -- unchanged from Phase
 the goodbye line are now spoken WITH append_to_context=True (previously
 False) so they appear on the calls-page transcript like any other spoken
 line -- see _on_timeout's own comments for the accepted consecutive-
-assistant-role risk this carries on a non-Groq llm_provider.
+assistant-role risk this carries (harmless on Groq, the only LLM provider).
 
 Post-Phase-5D live-call finding: Phase 5D's own state model listed
 BOT_SPEAKING as a state but never actually gated the timer on it --
@@ -648,12 +648,10 @@ class SilenceWatchdogProcessor(FrameProcessor):
             # against LLMContext.add_message -- a plain list.append, no
             # alternation logic), so two unanswered nudges in a row now
             # produce two consecutive "assistant" entries in context.
-            # Harmless on Groq (this app's current production
-            # llm_provider), but Anthropic's Messages API requires strict
-            # user/assistant alternation and would reject a request built
-            # from a context containing this shape -- if llm_provider is
-            # ever switched to "anthropic" (config.py), this needs
-            # revisiting before that switch, not after.
+            # Harmless on Groq (the only LLM provider). A provider that
+            # requires strict user/assistant alternation would reject a
+            # request built from a context containing this shape, so this
+            # needs revisiting before one is ever added.
             await self.push_frame(TTSSpeakFrame(self._goodbye_text, append_to_context=True))
             # A processor can't just push EndFrame downstream itself and
             # expect the pipeline worker to notice -- PipelineWorker only
@@ -680,7 +678,7 @@ class SilenceWatchdogProcessor(FrameProcessor):
         prompt_index = min(self._prompts_sent, len(prompt_texts)) - 1
         # append_to_context=True -- see the goodbye TTSSpeakFrame earlier in
         # this same method for why, and the documented consecutive-
-        # assistant-role / Anthropic-alternation risk this accepts.
+        # assistant-role risk this accepts.
         await self.push_frame(TTSSpeakFrame(prompt_texts[prompt_index], append_to_context=True))
         # Restart the clock directly rather than waiting for TTS to actually
         # speak the nudge and transport to report BotStoppedSpeakingFrame --

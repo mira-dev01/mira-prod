@@ -147,4 +147,4 @@ def test_embedding_cache_key_is_stable_and_model_scoped():
     key1 = embedding_service._embedding_cache_key("romantic getaway")
     key2 = embedding_service._embedding_cache_key("romantic getaway")
     assert key1 == key2
-    assert embedding_service.EMBEDDING_MODEL in key1
+    assert embedding_service.settings.embedding_model in key1

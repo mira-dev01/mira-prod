@@ -88,18 +88,12 @@ ACCOUNTS: dict[str, dict] = {
         "unit_prices": {"prompt_tokens": 0.15 / 1e6, "completion_tokens": 0.75 / 1e6},
     },
     "openrouter": {
-        "label": "OpenRouter (fallback LLM + embeddings)",
+        "label": "OpenRouter (embeddings)",
         "kind": "live",
         "currency": "USD",
         "services": ["openrouter"],
-        "unit_prices": {"prompt_tokens": 2.0 / 1e6, "completion_tokens": 8.0 / 1e6},
-    },
-    "anthropic": {
-        "label": "Anthropic",
-        "kind": "postpaid",
-        "currency": "USD",
-        "services": ["anthropic"],
-        "unit_prices": {"prompt_tokens": 3.0 / 1e6, "completion_tokens": 15.0 / 1e6},
+        # openai/text-embedding-3-small: $0.02 per million input tokens, nothing for output.
+        "unit_prices": {"prompt_tokens": 0.02 / 1e6, "completion_tokens": 0.0},
     },
     "twilio": {
         "label": "Twilio (WhatsApp + Voice)",

@@ -4,8 +4,8 @@ with no free endpoint (Sarvam, Bright Data) are monitored from real traffic
 plus their credit balance instead.
 
 Run every 60s by app/services/health_monitor_service.py; the slow ones
-(quota-sensitive admin APIs) every SLOW_EVERY cycles. Groq/OpenRouter model
-health comes from app/main.py's existing _check_llm_health (record_llm_health
+(quota-sensitive admin APIs) every SLOW_EVERY cycles. Groq model and OpenRouter
+embedding-route health come from app/main.py's existing _check_llm_health (record_llm_health
 below) and Postgres from its existing keep-alive ping -- not re-probed here.
 """
 
@@ -96,14 +96,6 @@ async def probe_clerk() -> ProbeResult:
     return _http_result(response, "Clerk")
 
 
-async def probe_anthropic() -> ProbeResult:
-    response = await _get(
-        "https://api.anthropic.com/v1/models",
-        headers={"x-api-key": settings.anthropic_api_key, "anthropic-version": "2023-06-01"},
-    )
-    return _http_result(response, "Anthropic")
-
-
 async def probe_openrouter() -> ProbeResult:
     response = await _get("https://openrouter.ai/api/v1/key", headers={"Authorization": f"Bearer {settings.openrouter_api_key}"})
     return _http_result(response, "OpenRouter")
@@ -148,7 +140,6 @@ PROBES: list[tuple[str, Callable[[], Awaitable[ProbeResult]], Callable[[], bool]
     ("twilio", probe_twilio, lambda: bool(settings.twilio_account_sid and settings.twilio_auth_token), False),
     ("resend", probe_resend, lambda: bool(settings.resend_api_key), False),
     ("clerk", probe_clerk, lambda: bool(settings.clerk_secret_key), False),
-    ("anthropic", probe_anthropic, lambda: bool(settings.anthropic_api_key), False),
     ("openrouter", probe_openrouter, lambda: bool(settings.openrouter_api_key), False),
     ("turn", probe_turn, lambda: bool(settings.turn_url or settings.turn_url_tls), False),
     ("searchapi", probe_searchapi, lambda: bool(settings.searchapi_api_key), True),
@@ -203,8 +194,8 @@ def record_llm_health(llm_health: dict[str, dict]) -> None:
             else:
                 status, error = "ok", None
             health.record_probe("groq", status, latency_ms=latency * 1000 if latency else None, error=error, detail=detail)
-        # OpenRouter has up to two routes pinged here (chat, when it is the LLM provider, and embeddings): one
-        # state for the service -- up only if every route answered, otherwise down with the first failure.
+        # OpenRouter has one route pinged here (embeddings; it serves nothing else): the state for the service is
+        # up only if every route answered, otherwise down with the first failure.
         routes = [r for k, r in llm_health.items() if k.startswith("openrouter/")]
         if routes:
             failed = next((r for r in routes if not r.get("ok")), None)

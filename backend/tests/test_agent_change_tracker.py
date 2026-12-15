@@ -133,6 +133,8 @@ async def test_every_owned_model_is_tracked_or_explicitly_ignored():
 
 
 async def test_test_status_flow(client, db_session, test_user, test_property, auth_headers):
+    test_user.agent_customized_at = None  # adding the fixture's property stamped the host; start from "never changed"
+    await db_session.commit()
     status = (await client.get("/api/v1/agent-config/test-status", headers=auth_headers)).json()
     assert status["needs_test"] is False and status["changed_at"] is None
 
@@ -153,7 +155,10 @@ async def test_test_status_flow(client, db_session, test_user, test_property, au
     assert (await client.get("/api/v1/agent-config/test-status", headers=auth_headers)).json()["needs_test"] is True
 
     # The host's own browser test clears it.
-    db_session.add(CallSession(user_id=test_user.id, caller_number=BROWSER_TEST_CALLER_NUMBER, status="completed", started_at=datetime.now(timezone.utc) + timedelta(seconds=20)))
+    # Dated just after the change, not in the future: a later change must still be newer than it.
+    await db_session.refresh(test_user)
+    tested_at = test_user.agent_customized_at + timedelta(microseconds=1)
+    db_session.add(CallSession(user_id=test_user.id, caller_number=BROWSER_TEST_CALLER_NUMBER, status="completed", started_at=tested_at))
     await db_session.commit()
     assert (await client.get("/api/v1/agent-config/test-status", headers=auth_headers)).json()["needs_test"] is False
 

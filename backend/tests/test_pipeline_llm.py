@@ -1,13 +1,10 @@
-from pipecat.services.anthropic.llm import AnthropicLLMService
 from pipecat.services.groq.llm import GroqLLMService
-from pipecat.services.openai.llm import OpenAILLMService
 
 from app import main as main_mod
 from app.voice import pipeline
 
 
 def test_build_llm_defaults_to_groq_with_low_reasoning_effort(monkeypatch):
-    monkeypatch.setattr(pipeline.settings, "llm_provider", "groq")
     monkeypatch.setattr(pipeline.settings, "groq_api_key", "test-key")
     monkeypatch.setattr(pipeline.settings, "groq_models", ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"])
     monkeypatch.setattr(main_mod, "llm_health", {})
@@ -34,7 +31,6 @@ def test_build_llm_groq_caps_max_completion_tokens(monkeypatch):
     completion (a small, separately-reported reasoning token count), so this
     was the model's actual answer content degenerating into repetition, not
     a reasoning leak. The Groq path had no token cap at all before this fix."""
-    monkeypatch.setattr(pipeline.settings, "llm_provider", "groq")
     monkeypatch.setattr(pipeline.settings, "groq_api_key", "test-key")
     monkeypatch.setattr(pipeline.settings, "groq_models", ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"])
     monkeypatch.setattr(main_mod, "llm_health", {})
@@ -48,7 +44,6 @@ def test_build_llm_skips_groq_model_marked_down_in_health_check(monkeypatch):
     # _check_llm_health (app/main.py) marks a model down (e.g. after a 429
     # from that model's own rate limit) -- _build_llm must skip it and pick
     # the next model in settings.groq_models instead of retrying the down one.
-    monkeypatch.setattr(pipeline.settings, "llm_provider", "groq")
     monkeypatch.setattr(pipeline.settings, "groq_api_key", "test-key")
     monkeypatch.setattr(
         pipeline.settings, "groq_models", ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
@@ -69,12 +64,12 @@ def test_build_llm_skips_groq_model_marked_down_in_health_check(monkeypatch):
     assert llm._settings.extra == {}
 
 
-def test_build_llm_falls_back_to_openrouter_when_all_groq_models_down(monkeypatch):
-    monkeypatch.setattr(pipeline.settings, "llm_provider", "groq")
+def test_build_llm_stays_on_groq_when_every_groq_model_is_marked_down(monkeypatch):
+    # Used to fall back to OpenRouter. OpenRouter now serves embeddings only, so the call starts on the
+    # first Groq model and _FallbackGroqLLMService walks the chain per turn (filler/apology on failure).
     monkeypatch.setattr(pipeline.settings, "groq_api_key", "test-key")
     monkeypatch.setattr(pipeline.settings, "groq_models", ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"])
     monkeypatch.setattr(pipeline.settings, "openrouter_api_key", "test-key")
-    monkeypatch.setattr(pipeline.settings, "openrouter_model", "openai/gpt-4.1")
     monkeypatch.setattr(
         main_mod,
         "llm_health",
@@ -86,70 +81,12 @@ def test_build_llm_falls_back_to_openrouter_when_all_groq_models_down(monkeypatc
 
     llm = pipeline._build_llm()
 
-    assert isinstance(llm, OpenAILLMService)
-    assert llm._settings.model == "openai/gpt-4.1"
-    assert "openrouter.ai" in str(llm._client.base_url)
+    assert isinstance(llm, GroqLLMService)
+    assert llm._settings.model == "openai/gpt-oss-120b"
 
 
-def test_build_llm_anthropic(monkeypatch):
-    monkeypatch.setattr(pipeline.settings, "llm_provider", "anthropic")
-    monkeypatch.setattr(pipeline.settings, "anthropic_api_key", "test-key")
-    monkeypatch.setattr(pipeline.settings, "anthropic_model", "claude-sonnet-4-6")
-
-    llm = pipeline._build_llm()
-
-    assert isinstance(llm, AnthropicLLMService)
-
-
-def test_build_llm_openrouter_uses_openai_compatible_service_with_openrouter_base_url(monkeypatch):
-    # OpenRouter is OpenAI-compatible -- same trick GroqLLMService itself
-    # uses (OpenAILLMService pointed at a different base_url), so swapping
-    # models (GPT-4.1, Claude, Llama, ...) is just an OPENROUTER_MODEL
-    # config change, not new integration code.
-    monkeypatch.setattr(pipeline.settings, "llm_provider", "openrouter")
-    monkeypatch.setattr(pipeline.settings, "openrouter_api_key", "test-key")
-    monkeypatch.setattr(pipeline.settings, "openrouter_model", "openai/gpt-4.1")
-
-    llm = pipeline._build_llm()
-
-    assert isinstance(llm, OpenAILLMService)
-    assert llm._settings.model == "openai/gpt-4.1"
-    assert llm._client.base_url is not None
-    assert "openrouter.ai" in str(llm._client.base_url)
-    # Regression: an unbounded max_tokens request (defaults to 65536) makes
-    # OpenRouter's free-tier credit check reject the request outright based
-    # on that ceiling, not actual usage -- this must stay capped well below
-    # that, while staying generous enough not to truncate a real reply
-    # mid-sentence (500 was tried first and was too tight).
-    assert llm._settings.max_completion_tokens == 900
-
-
-def test_build_llm_openrouter_gpt_oss_gets_low_reasoning_effort(monkeypatch):
-    # reasoning_effort is a property of gpt-oss itself, not specific to
-    # Groq's hosting of it -- the same latency fix must carry over when this
-    # model is reached via OpenRouter instead of Groq directly.
-    monkeypatch.setattr(pipeline.settings, "llm_provider", "openrouter")
-    monkeypatch.setattr(pipeline.settings, "openrouter_api_key", "test-key")
-    monkeypatch.setattr(pipeline.settings, "openrouter_model", "openai/gpt-oss-120b")
-
-    llm = pipeline._build_llm()
-
-    # extra_body's reasoning.exclude=True is the OpenRouter-side equivalent of
-    # Groq's reasoning_format="hidden" -- without it, gpt-oss-120b's raw
-    # chain-of-thought leaks straight into spoken replies (confirmed live
-    # 2026-07-27, see property_recommendation_guard.py's sibling fix and
-    # _build_openrouter_llm's comment).
-    assert llm._settings.extra == {
-        "reasoning_effort": "low",
-        "extra_body": {"reasoning": {"exclude": True}},
-    }
-
-
-def test_build_llm_openrouter_non_gpt_oss_model_has_no_reasoning_effort(monkeypatch):
-    monkeypatch.setattr(pipeline.settings, "llm_provider", "openrouter")
-    monkeypatch.setattr(pipeline.settings, "openrouter_api_key", "test-key")
-    monkeypatch.setattr(pipeline.settings, "openrouter_model", "anthropic/claude-sonnet-4.6")
-
-    llm = pipeline._build_llm()
-
-    assert llm._settings.extra == {}
+def test_the_voice_llm_has_no_provider_switch_and_no_chat_model_for_openrouter():
+    # Groq is the only LLM provider: the old llm_provider/openrouter_model/anthropic_* settings are gone.
+    for name in ("llm_provider", "openrouter_model", "anthropic_api_key", "anthropic_model"):
+        assert name not in type(pipeline.settings).model_fields
+    assert not hasattr(pipeline, "_build_openrouter_llm")

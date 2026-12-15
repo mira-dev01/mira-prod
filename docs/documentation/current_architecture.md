@@ -88,7 +88,7 @@ responsibility boundaries:
   such transcripts with an English apology as the guest's turn (2026-11-13 test call: four correct
   transcripts replaced, the same question asked four times). Every decision is logged at info
   (`low_confidence_guard_decision`, no guest text) so the threshold can be tuned. No LLM call.
-- **LLM** (Groq primary, multi-model fallback chain; Anthropic/OpenRouter as configured) — intent,
+- **LLM** (Groq only, multi-model fallback chain via `GROQ_MODELS`; OpenRouter is embeddings-only) — intent,
   reasoning, and the actual conversational response text. See §7.
 - **Tools** (`app/voice/tools.py` → `app/services/tool_handlers.py`) — the only way the LLM causes
   a side effect (DB write, WhatsApp send, calendar check, pricing calc). Thirteen tools total (added
@@ -326,8 +326,8 @@ prompt.
 
 ## 7. LLM / streaming / tool architecture
 
-- **Provider**: Groq primary (`gpt-oss-120b` + fallback chain via `GROQ_MODELS`), Anthropic/OpenRouter
-  configurable, OpenRouter as last resort if every Groq model is marked down. Full detail:
+- **Provider**: Groq only (`gpt-oss-120b` + fallback chain via `GROQ_MODELS`). OpenRouter serves
+  embeddings only and never receives a chat call; no Anthropic. Full detail:
   [docs/agents.md](../docs/agents.md#groq-multi-model-fallback).
 - **Failover is not regeneration.** `_FallbackGroqLLMService` moves to the next model when a request
   *cannot be started or produces nothing*: 429, 5xx/404/408, dropped connection, timeout, or no first

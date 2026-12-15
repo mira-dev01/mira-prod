@@ -30,7 +30,7 @@ class FakeClock:
 
 def _collector(clock=None):
     return CallMetricsCollector(
-        groq_models=GROQ_MODELS, openrouter_model="openai/gpt-4.1", tts_model="bulbul:v3", clock=clock or FakeClock()
+        groq_models=GROQ_MODELS, tts_model="bulbul:v3", clock=clock or FakeClock()
     )
 
 
@@ -59,6 +59,7 @@ def test_tokens_billed_to_provider_by_model_including_fallback():
     c = _collector()
     c._observe(_llm_usage("openai/gpt-oss-120b", 1000, 100))
     c._observe(_llm_usage("qwen/qwen3.8-27b", 500, 50))  # Groq fallback model, same processor
+    # OpenRouter serves embeddings only, so a non-Groq LLM usage report is never billed to it.
     c._observe(_llm_usage("openai/gpt-4.1", 300, 30, processor="OpenRouterLLMService#0"))
     c._observe(MetricsFrame(data=[TTSUsageMetricsData(processor="SarvamTTSService#0", value=420)]))
 
@@ -67,7 +68,8 @@ def test_tokens_billed_to_provider_by_model_including_fallback():
     rows = {(u.service, u.unit, u.model): u.quantity for u in usage}
     assert rows[("groq", "prompt_tokens", "openai/gpt-oss-120b")] == 1000
     assert rows[("groq", "completion_tokens", "qwen/qwen3.8-27b")] == 50
-    assert rows[("openrouter", "prompt_tokens", "openai/gpt-4.1")] == 300
+    assert rows[("llm_other", "prompt_tokens", "openai/gpt-4.1")] == 300
+    assert not any(u.service == "openrouter" for u in usage)
     assert rows[("sarvam_tts", "characters", "bulbul:v3")] == 420
     assert rows[("sarvam_stt", "audio_seconds", "saaras:v3")] == 61.5
     assert record.rule == CALL_METRICS_RULE

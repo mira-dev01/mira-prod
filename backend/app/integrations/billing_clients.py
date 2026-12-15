@@ -69,7 +69,8 @@ async def twilio_balance() -> dict:
 
 async def openrouter_credits() -> dict:
     """GET https://openrouter.ai/api/v1/credits -- remaining = total_credits -
-    total_usage (USD)."""
+    total_usage (USD). OpenRouter is the embeddings provider only, so this balance
+    is embeddings spend."""
     if not settings.openrouter_api_key:
         return _result("openrouter", "not_configured", detail="OPENROUTER_API_KEY not set")
     async with httpx.AsyncClient(timeout=_TIMEOUT) as client:

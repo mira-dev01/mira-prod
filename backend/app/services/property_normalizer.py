@@ -13,7 +13,7 @@ Two passes:
    invoked by callers when the heuristic pass reports confidence="low"
    (no recognizable delimiter or property-type word at all). Mirrors
    negotiation_policy_service.parse_negotiation_policy_text's one-shot
-   Anthropic -> Groq -> OpenRouter fallback chain. Import-time only (never
+   Groq call (a single model, no chain: best-effort). Import-time only (never
    on the live voice-call path); returns None (never raises) on any
    failure or missing provider, same fail-open discipline as
    embedding_service.get_embedding.
@@ -331,25 +331,6 @@ async def _call_groq(prompt: str) -> str:
     return response.choices[0].message.content or ""
 
 
-async def _call_anthropic(prompt: str) -> str:
-    client = llm_clients.anthropic_client(llm_clients.BACKGROUND)
-    response = await client.messages.create(
-        model=settings.anthropic_model,
-        max_tokens=512,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    return "".join(block.text for block in response.content if block.type == "text")
-
-
-async def _call_openrouter(prompt: str) -> str:
-    client = llm_clients.openrouter_client(llm_clients.BACKGROUND)
-    response = await client.chat.completions.create(
-        model=settings.openrouter_model,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    return response.choices[0].message.content or ""
-
-
 async def normalize_property_name_llm_fallback(raw_name: str, description: str | None = None) -> NormalizedName | None:
     """Only called by import-time callers when the heuristic pass above
     reports confidence="low". Never raises -- returns None on any failure
@@ -360,14 +341,9 @@ async def normalize_property_name_llm_fallback(raw_name: str, description: str |
         prompt += f"\n\nDescription:\n{description[:500]}"
 
     try:
-        if settings.llm_provider == "anthropic" and settings.anthropic_api_key:
-            raw = await _call_anthropic(prompt)
-        elif settings.groq_api_key:
-            raw = await _call_groq(prompt)
-        elif settings.openrouter_api_key:
-            raw = await _call_openrouter(prompt)
-        else:
+        if not settings.groq_api_key:
             return None
+        raw = await _call_groq(prompt)
     except Exception:
         logger.exception("property_normalizer LLM fallback call failed for raw_name=%r", raw_name[:80])
         return None

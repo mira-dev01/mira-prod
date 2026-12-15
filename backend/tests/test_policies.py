@@ -941,8 +941,7 @@ async def test_text_inside_a_document_cannot_make_anything_live(db_session, monk
 async def test_missing_ai_provider_is_a_clear_error_not_a_crash(db_session, monkeypatch):
     from app.config import settings
 
-    for key in ("groq_api_key", "anthropic_api_key"):
-        monkeypatch.setattr(settings, key, None)
+    monkeypatch.setattr(settings, "groq_api_key", None)
     monkeypatch.setattr(settings, "openrouter_api_key", "test-key")  # an OpenRouter key alone does not read documents
     _forbid_openrouter(monkeypatch)
     host = await _host(db_session)

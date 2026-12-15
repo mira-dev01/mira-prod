@@ -1,7 +1,7 @@
 """Shared, long-lived LLM SDK clients with explicit time limits.
 
-Before this, ~8 services built a brand-new AsyncGroq / AsyncOpenAI /
-AsyncAnthropic on EVERY request: no connection reuse (a TLS handshake each
+Before this, ~8 services built a brand-new AsyncGroq / AsyncOpenAI client on
+EVERY request: no connection reuse (a TLS handshake each
 time), the SDKs' default 600-second timeout (a stalled provider held a request
 for ten minutes) and 2 automatic retries (a hidden multiplier on latency and
 rate-limit pressure), and the clients were never closed.
@@ -16,6 +16,10 @@ reused under another (this is what keeps tests -- one loop each -- safe, and in
 production there is exactly one loop, hence exactly one client per profile).
 The SDK class is resolved at call time, not import time, so a test that
 monkeypatches `groq.AsyncGroq` still gets its fake.
+
+Providers: Groq is the only chat/completion LLM. OpenRouter is used for
+EMBEDDINGS ONLY (openrouter_client is for embedding_service and the health
+probe; nothing may send a chat request through it).
 
 This module is for BACKGROUND / non-live-call LLM use (post-call
 classification and summary, document parsing, health pings, embeddings). The
@@ -58,6 +62,10 @@ BACKGROUND = Profile(timeout_seconds=25.0, connect_seconds=5.0, max_retries=1)
 DOCUMENT = Profile(timeout_seconds=100.0, connect_seconds=5.0, max_retries=1)
 # Health pings: a real measurement of the route, so no hidden retries.
 PROBE = Profile(timeout_seconds=15.0, connect_seconds=5.0, max_retries=0)
+# One attempt inside the post-call Groq model chain (post_call_groq_json): no hidden SDK retry
+# (the chain itself is the retry, on the next model) and a short per-attempt limit, so a slow
+# model leaves time in the caller's overall budget for the next one.
+POST_CALL_ATTEMPT = Profile(timeout_seconds=10.0, connect_seconds=5.0, max_retries=0)
 # Embeddings: the live-call retrieval path bounds itself with its own deadline.
 EMBEDDING = Profile(timeout_seconds=10.0, connect_seconds=3.0, max_retries=0)
 
@@ -82,18 +90,10 @@ def groq_client(profile: Profile = BACKGROUND, *, api_key: str | None = None):
     )
 
 
-def anthropic_client(profile: Profile = BACKGROUND):
-    import anthropic
-
-    return _cached(
-        ("anthropic", anthropic.AsyncAnthropic, settings.anthropic_api_key, profile),
-        lambda: anthropic.AsyncAnthropic(
-            api_key=settings.anthropic_api_key, timeout=profile.httpx_timeout(), max_retries=profile.max_retries
-        ),
-    )
-
-
-def openrouter_client(profile: Profile = BACKGROUND):
+def openrouter_client(profile: Profile = EMBEDDING):
+    """OpenRouter, for EMBEDDINGS ONLY (client.embeddings.create). Never call
+    client.chat.completions on it -- tests/test_openrouter_embeddings_only.py fails if any
+    code does."""
     import openai
 
     return _cached(
@@ -154,3 +154,88 @@ def post_call_groq_client(profile: Profile = BACKGROUND):
 
 def post_call_groq_model() -> str:
     return settings.post_call_groq_model or settings.groq_model
+
+
+# ---- post-call Groq model chain ------------------------------------------------
+#
+# Post-call classification and summary used to run on ONE Groq model and fall back to
+# OpenRouter. They now walk the same model chain the live voice call uses
+# (settings.groq_models): a 429 on gpt-oss-120b moves on to gpt-oss-20b, then qwen. Groq
+# limits are per model, so each is a separate bucket. All three were confirmed live
+# (2026-12-15) to return valid JSON in json_object mode through the real classification and
+# summary prompts and parsers.
+
+
+def is_failover_error(error: BaseException) -> bool:
+    """Whether a failed Groq request is worth retrying on the NEXT model in the chain.
+
+    Retryable: 429; any 5xx/408 (provider side); 404 (a model id Groq has retired -- the next
+    model can still answer); connection errors and timeouts; and asyncio.TimeoutError.
+    NOT retryable: other 4xx (400 bad request, 401/403 auth), except Groq's 400 for a JSON-mode reply the model could not produce as valid JSON -- those are about the request or
+    the key, not the model, so trying another model only adds latency. Works for both the groq
+    and the openai SDK exception classes (the voice path's pipecat service uses the latter)."""
+    import groq
+    import openai
+
+    if isinstance(
+        error,
+        (groq.RateLimitError, openai.RateLimitError, groq.APIConnectionError, openai.APIConnectionError, asyncio.TimeoutError),
+    ):
+        return True
+    if isinstance(error, (groq.APIStatusError, openai.APIStatusError)):
+        if error.status_code == 400 and _is_json_generation_failure(error):
+            return True
+        return error.status_code >= 500 or error.status_code in (404, 408, 429)
+    return False
+
+
+def _is_json_generation_failure(error: BaseException) -> bool:
+    """Groq answers a JSON-mode request with a 400 ("Failed to generate JSON", code json_validate_failed) when the
+    MODEL produced something that is not valid JSON. That is about this model's output, not about our request, so
+    the next model in the chain can still answer (seen live 2026-12-15 on gpt-oss-20b and qwen, about 1 request in
+    30; never on gpt-oss-120b)."""
+    code = getattr(error, "code", None)
+    body = getattr(error, "body", None)
+    if code is None and isinstance(body, dict):
+        code = (body.get("error") or body).get("code")
+    return code == "json_validate_failed" or "failed to generate json" in str(error).lower()
+
+
+def post_call_groq_models() -> list[str]:
+    """The models to try, in order, for one post-call request: POST_CALL_GROQ_MODEL (or GROQ_MODEL)
+    first, then the rest of settings.groq_models. Models the live health check has marked down go
+    to the END (not dropped: if everything is down, trying them still beats not trying)."""
+    from app.main import llm_health
+
+    first = post_call_groq_model()
+    ordered = [first, *[m for m in settings.groq_models if m != first]]
+    healthy = [m for m in ordered if llm_health.get(m, {}).get("ok", True)]
+    return healthy + [m for m in ordered if m not in healthy]
+
+
+async def post_call_groq_json(prompt: str, *, purpose: str) -> str:
+    """One JSON-mode Groq completion for post-call work, trying each model of post_call_groq_models()
+    until one answers. Returns the reply text. Raises the last error when every model failed, or at
+    once on an error that another model cannot fix (see is_failover_error). Each success is metered
+    under the model that actually served it. The caller keeps its own overall asyncio.wait_for."""
+    from app.services import usage_meter
+
+    client = post_call_groq_client(POST_CALL_ATTEMPT)
+    last_error: BaseException | None = None
+    for model in post_call_groq_models():
+        try:
+            response = await client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user", "content": prompt}],
+                response_format={"type": "json_object"},
+            )
+        except Exception as exc:
+            if not is_failover_error(exc):
+                raise
+            logger.warning("post-call Groq model %s failed for %s (%s: %s); trying the next model", model, purpose, type(exc).__name__, exc)
+            last_error = exc
+            continue
+        usage_meter.record_llm_response_usage("groq", response, model=model, purpose=purpose)
+        return response.choices[0].message.content or ""
+    assert last_error is not None  # post_call_groq_models() is never empty
+    raise last_error

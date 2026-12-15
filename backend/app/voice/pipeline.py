@@ -7,7 +7,7 @@ Two entry points share the same pipeline-building logic (`_run_pipeline`):
   over WebRTC, for testing without a real phone call.
 
 Both feed into Sarvam STT -> app/voice/language_sync.py (mirrors the guest's
-detected speech language onto TTS) -> Groq/Anthropic LLM (function-calling
+detected speech language onto TTS) -> Groq LLM (function-calling
 into app/voice/tools.py, which wraps the unchanged business logic in
 app/services/tool_handlers.py) -> Sarvam TTS.
 """
@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 
 import aiohttp
 from fastapi import WebSocket
-from openai import APIConnectionError, APIStatusError, RateLimitError
+from openai import APIStatusError, RateLimitError
 from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import EndFrame, ErrorFrame, LLMConfigureOutputFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
@@ -30,9 +30,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair, LLMUserAggregatorParams
 from pipecat.runner.types import CallData
 from pipecat.serializers.twilio import TwilioFrameSerializer
-from pipecat.services.anthropic.llm import AnthropicLLMService
 from pipecat.services.groq.llm import GroqLLMService
-from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.services.sarvam.stt import SarvamSTTService
 from pipecat.services.sarvam.tts import SarvamTTSService
 from pipecat.transports.base_transport import BaseTransport, TransportParams
@@ -48,7 +46,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.observability import health
 from app.database import AsyncSessionLocal
-from app.integrations import exotel_client
+from app.integrations import exotel_client, llm_clients
 from app.models.call_quality_event import CALL_SCORECARD_RULE, CallQualityEvent
 from app.models.call_session import CallSession
 from app.models.property import Property
@@ -282,23 +280,11 @@ def _marks_model_down(error: BaseException) -> bool:
 
 
 def _is_failover_error(error: BaseException) -> bool:
-    """Whether a failed Groq completion is worth retrying on the NEXT model
-    in the chain. Rate limits were always handled; the rest were not, so a
-    provider 5xx, a dropped connection, a request timeout or a stalled
-    first token left the guest in dead air until the turn gave up.
-
-    Retryable: 429; any 5xx/408 (provider-side); 404 (a model id Groq has
-    retired -- the next model can still answer); connection errors and
-    timeouts (APITimeoutError is an APIConnectionError); and our own
-    first-chunk deadline (asyncio.TimeoutError). NOT retryable: other 4xx
-    (400 bad request, 401/403 auth) -- those are about the request or the
-    key, not the model, so retrying elsewhere only adds latency.
-    """
-    if isinstance(error, (RateLimitError, APIConnectionError, asyncio.TimeoutError)):
-        return True
-    if isinstance(error, APIStatusError):
-        return error.status_code >= 500 or error.status_code in (404, 408)
-    return False
+    """Whether a failed Groq completion is worth retrying on the NEXT model in the chain (429, 5xx/408,
+    a retired model id, connection errors, timeouts, our own first-chunk deadline) rather than being
+    about the request or the key (other 4xx). The rule lives in llm_clients.is_failover_error, shared
+    with the post-call model chain."""
+    return llm_clients.is_failover_error(error)
 
 
 _NO_FIRST_CHUNK = object()
@@ -652,32 +638,18 @@ def _temperature_setting() -> dict:
 
 
 def _build_llm():
-    if settings.llm_provider == "anthropic":
-        return AnthropicLLMService(
-            api_key=settings.anthropic_api_key,
-            settings=AnthropicLLMService.Settings(model=settings.anthropic_model),
-        )
-    if settings.llm_provider == "openrouter":
-        return _build_openrouter_llm()
-    # openai/gpt-oss-120b (and the other models in groq_models) default to
+    # Groq is the only LLM provider. openai/gpt-oss-120b (and the other models in groq_models) default to
     # "medium" reasoning effort on Groq, which adds a hidden chain-of-thought
     # pass before every reply -- a real source of multi-second latency on a
     # phone call. "low" trades reasoning depth for speed, which is the right
     # tradeoff for live conversational replies.
     #
     # If every model in settings.groq_models is marked down in llm_health
-    # (e.g. Groq is down account-wide, not just one model's rate limit),
-    # OpenRouter -- when configured -- is the last resort rather than
-    # retrying the same rate-limited Groq model the caller would otherwise
-    # be stuck waiting on.
-    from app.main import llm_health
-
-    if settings.openrouter_api_key and all(
-        not llm_health.get(model, {}).get("ok", True) for model in settings.groq_models
-    ):
-        logger.warning("All Groq models marked down in llm_health -- falling back to OpenRouter for this call")
-        return _build_openrouter_llm()
-
+    # (e.g. Groq is down account-wide), the call still starts on the first
+    # model (see _pick_groq_model): a live 429/outage then walks the chain per
+    # turn in _FallbackGroqLLMService, and the guest hears the failover filler
+    # or apology. Nothing here ever sends a chat request to OpenRouter, which
+    # serves embeddings only.
     model = _pick_groq_model()
     # reasoning_effort/reasoning_format are gpt-oss-specific -- other models
     # in the fallback chain (e.g. qwen/qwen3.8-27b) reject them outright
@@ -719,53 +691,6 @@ def _build_llm():
         # model in the fallback chain, not just the first one tried.
         settings=GroqLLMService.Settings(
             model=model, extra=extra, max_completion_tokens=400, **_temperature_setting()
-        ),
-    )
-
-
-def _build_openrouter_llm():
-    # OpenRouter is OpenAI-compatible -- same trick GroqLLMService itself
-    # uses (OpenAILLMService pointed at a different base_url). Swapping
-    # models (GPT-4.1, Claude, Llama, ...) is just changing
-    # openrouter_model, no new integration code per model.
-    #
-    # max_completion_tokens is capped explicitly because OpenRouter's
-    # free-tier credit check rejects a request based on the *requested*
-    # ceiling (defaults to 65536, unbounded), not actual usage. 500 was
-    # the first value tried (when the account had ~$0 balance) and
-    # turned out too tight -- real replies were getting cut off
-    # mid-sentence. 900 still safely excludes runaway-length output on a
-    # phone call, with real margin over what a property-recommendation
-    # or pricing-breakdown reply actually needs.
-    #
-    # reasoning_effort is a property of gpt-oss itself (defaults to
-    # "medium", a hidden chain-of-thought pass that adds latency), not
-    # something specific to Groq's hosting of it -- carry the same fix
-    # over when this model is reached via OpenRouter instead.
-    #
-    # reasoning: {"exclude": true} is OpenRouter's own unified param for
-    # dropping reasoning tokens from the response entirely -- the equivalent
-    # of Groq's reasoning_format="hidden" (see _build_llm's comment on that).
-    # Without it, gpt-oss-120b via OpenRouter returns raw harmony-format
-    # chain-of-thought inline in the same `content` field pipecat's
-    # OpenAILLMService just speaks verbatim -- confirmed live 2026-07-27:
-    # "We need to recommend properties for 10 guests, 3 nights... Use
-    # recommend_properties with num_guests maybe 5?" was spoken directly to
-    # a guest. This path is reachable in production: OPENROUTER_MODEL is
-    # configured to openai/gpt-oss-120b as the last-resort fallback when
-    # every Groq model in the chain is rate-limited. Must go in extra_body,
-    # not as a bare kwarg -- same reasoning as reasoning_format above, it
-    # isn't a parameter the OpenAI-compatible SDK's create() recognizes.
-    extra = (
-        {"reasoning_effort": "low", "extra_body": {"reasoning": {"exclude": True}}}
-        if "gpt-oss" in settings.openrouter_model
-        else {}
-    )
-    return OpenAILLMService(
-        api_key=settings.openrouter_api_key,
-        base_url="https://openrouter.ai/api/v1",
-        settings=OpenAILLMService.Settings(
-            model=settings.openrouter_model, max_completion_tokens=900, extra=extra, **_temperature_setting()
         ),
     )
 
@@ -1638,7 +1563,6 @@ async def _run_pipeline_inner(
     # only, see app/voice/call_metrics.py. Sits after tts with the tap.
     call_metrics = CallMetricsCollector(
         groq_models=settings.groq_models,
-        openrouter_model=settings.openrouter_model,
         tts_model=settings.sarvam_tts_model,
     )
     # Judges each transcript's language-confidence score without ever rewriting the

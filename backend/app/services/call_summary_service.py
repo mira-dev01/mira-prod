@@ -8,8 +8,8 @@ Deliberately NOT built on app/voice/pipeline.py's _build_llm()/pipecat
 services, for the same reason call_classification_service.py isn't: those are
 wired for the streaming, function-calling voice pipeline and aren't a fit for
 a single one-shot JSON-extraction call after the call has already ended. This
-copies that file's pattern -- the same provider SDKs directly,
-one-model-then-fallback -- since a low-frequency, per-call summary call needs
+copies that file's pattern -- the Groq SDK directly, walking the same
+model chain the voice call uses -- since a low-frequency, per-call summary call needs
 exactly the same shape of thing.
 """
 
@@ -19,7 +19,6 @@ import logging
 
 from app.config import settings
 from app.integrations import llm_clients
-from app.services import usage_meter
 from app.schemas.call_summary import OBJECTION_TAGS, BookingSnapshot, CallSummary, SummaryOutcome
 
 logger = logging.getLogger(__name__)
@@ -210,59 +209,13 @@ def _parse_summary_response(raw_text: str) -> CallSummary:
     )
 
 
-async def _call_groq(prompt: str) -> str:
-    client = llm_clients.post_call_groq_client()
-    model = llm_clients.post_call_groq_model()
-    response = await client.chat.completions.create(
-        model=model,
-        messages=[{"role": "user", "content": prompt}],
-        response_format={"type": "json_object"},
-    )
-    usage_meter.record_llm_response_usage("groq", response, model=model, purpose="call_summary")
-    return response.choices[0].message.content or ""
-
-
-async def _call_anthropic(prompt: str) -> str:
-    client = llm_clients.anthropic_client()
-    response = await client.messages.create(
-        model=settings.anthropic_model,
-        max_tokens=1024,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    usage_meter.record_llm_response_usage(
-        "anthropic", response, model=settings.anthropic_model, purpose="call_summary"
-    )
-    return "".join(block.text for block in response.content if block.type == "text")
-
-
-async def _call_openrouter(prompt: str) -> str:
-    client = llm_clients.openrouter_client()
-    response = await client.chat.completions.create(
-        model=settings.openrouter_model,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    usage_meter.record_llm_response_usage(
-        "openrouter", response, model=settings.openrouter_model, purpose="call_summary"
-    )
-    return response.choices[0].message.content or ""
-
-
 async def _call_llm_with_fallback(transcript: str) -> str:
-    prompt = _SUMMARY_PROMPT + transcript
-
-    if settings.llm_provider == "anthropic" and settings.anthropic_api_key:
-        return await _call_anthropic(prompt)
-    if settings.groq_api_key:
-        try:
-            return await _call_groq(prompt)
-        except Exception as exc:
-            # See call_classification_service: fall back to OpenRouter rather than failing.
-            if not settings.openrouter_api_key:
-                raise
-            logger.warning("post-call Groq request failed (%s: %s); falling back to OpenRouter", type(exc).__name__, exc)
-    if settings.openrouter_api_key:
-        return await _call_openrouter(prompt)
-    raise CallSummaryError("No LLM provider is configured (GROQ_API_KEY/ANTHROPIC_API_KEY/OPENROUTER_API_KEY)")
+    """Groq only: tries each model of the post-call chain (llm_clients.post_call_groq_models)
+    until one answers. If they all fail the error propagates and summarize_call returns the
+    safe fallback summary."""
+    if not (settings.post_call_groq_api_key or settings.groq_api_key):
+        raise CallSummaryError("No LLM provider is configured (GROQ_API_KEY)")
+    return await llm_clients.post_call_groq_json(_SUMMARY_PROMPT + transcript, purpose="call_summary")
 
 
 async def summarize_call(transcript: str | None, duration_seconds: float | None) -> CallSummary:

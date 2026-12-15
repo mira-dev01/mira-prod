@@ -417,3 +417,51 @@ async def test_control_without_the_hold_the_watchdog_would_have_nudged(monkeypat
     """Proves the test above has teeth: same scenario, hooks not wired."""
     down = await _run_slow_retry_with_watchdog(monkeypatch, wire_hooks=False)
     assert "Hello?" in [f.text for f in down if isinstance(f, TTSSpeakFrame)]
+
+
+# ---- the failover rule is shared by the voice chain and the post-call chain ----------
+
+
+def _groq_error(cls_name, code):
+    import groq
+
+    return getattr(groq, cls_name)("boom", response=httpx.Response(code, request=_REQ), body=None)
+
+
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (_status_error(openai.RateLimitError, 429), True),
+        (_status_error(openai.InternalServerError, 503), True),
+        (_status_error(openai.BadRequestError, 400), False),
+        (_status_error(openai.AuthenticationError, 401), False),
+        (openai.APIConnectionError(request=_REQ), True),
+        (asyncio.TimeoutError(), True),
+        (ValueError("not a provider error"), False),
+    ],
+)
+def test_the_voice_failover_rule_covers_the_openai_sdk_errors(error, expected):
+    assert pipeline._is_failover_error(error) is expected
+
+
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (_groq_error("RateLimitError", 429), True),
+        (_groq_error("InternalServerError", 500), True),
+        (_groq_error("NotFoundError", 404), True),  # a retired model id: the next model can still answer
+        (_groq_error("BadRequestError", 400), False),
+        (_groq_error("AuthenticationError", 401), False),
+        (
+            __import__("groq").BadRequestError(
+                "Failed to generate JSON.", response=httpx.Response(400, request=_REQ), body={"error": {"code": "json_validate_failed"}}
+            ),
+            True,  # the model could not produce valid JSON: the next one can
+        ),
+        (__import__("groq").APIConnectionError(request=_REQ), True),
+    ],
+)
+def test_the_same_rule_covers_the_groq_sdk_errors_the_post_call_chain_sees(error, expected):
+    from app.integrations import llm_clients
+
+    assert llm_clients.is_failover_error(error) is expected

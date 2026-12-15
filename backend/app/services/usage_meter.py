@@ -138,7 +138,7 @@ def record_usage_detached(service: str, unit: str, quantity: float, **kwargs) ->
 
 def record_llm_response_usage(service: str, response, *, model: str | None = None, purpose: str) -> None:
     """Meters an OpenAI/Groq-style (`usage.prompt_tokens`/`completion_tokens`)
-    or Anthropic-style (`usage.input_tokens`/`output_tokens`) SDK response
+    or input/output-token (`usage.input_tokens`/`output_tokens`) SDK response
     from an out-of-call LLM request. Never raises."""
     try:
         usage = getattr(response, "usage", None)
