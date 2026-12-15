@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from app.integrations import llm_clients
 from app.models.policy import Policy, PolicyDocument
 from app.models.property import Property
 from app.models.property_chunk import PropertyChunk
@@ -559,9 +560,18 @@ def test_text_comes_out_of_every_supported_format():
     assert "Smoking | Not allowed indoors" in sheet
 
 
+PICTURE_REFUSAL = "Pictures can't be read. Upload a PDF, Word, Excel, CSV or text file."
+
+
 def test_unreadable_files_are_refused_with_a_reason_the_host_can_act_on():
-    with pytest.raises(PolicyParseError, match="no selectable text"):
+    with pytest.raises(PolicyParseError, match=r"no selectable text .*Upload a PDF with selectable text, or a \.docx"):
         policy_documents.extract_text("scan.pdf", _pdf(None))
+    with pytest.raises(PolicyParseError, match=r"upload a \.docx instead"):
+        policy_documents.extract_text("broken.pdf", b"this is not a pdf")
+    for picture in ("rates.png", "rates.jpg", "rates.JPEG", "rates.webp", "rates.heic"):
+        with pytest.raises(PolicyParseError) as refused:
+            policy_documents.kind_of(picture)
+        assert str(refused.value) == PICTURE_REFUSAL
     with pytest.raises(PolicyParseError, match="docx"):
         policy_documents.kind_of("old.doc")
     with pytest.raises(PolicyParseError, match="xlsx"):
@@ -892,21 +902,26 @@ async def test_policies_already_on_file_are_not_proposed_again(db_session, monke
     assert skipped == 1 and [d.topic for d in drafts] == ["smoking"] and document.item_count == 1
 
 
-async def test_an_image_is_read_by_the_vision_model_and_flagged_for_a_careful_check(db_session, monkeypatch):
+def _forbid_openrouter(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("reading a document must not reach OpenRouter")
+
+    monkeypatch.setattr(llm_clients, "openrouter_client", refuse)
+
+
+async def test_an_image_upload_is_refused(client, db_session, monkeypatch):
+    _forbid_openrouter(monkeypatch)
     host = await _host(db_session)
-    await _property(db_session, host)
 
-    async def fake_vision(prompt, image, mime):
-        assert mime == "image/png" and image == b"\x89PNG-bytes"
-        return json.dumps({"items": [{"topic": "payment", "text": "50% advance to confirm.", "excerpt": "50% advance"}]})
-
-    monkeypatch.setattr(policy_documents, "_call_vision_llm", fake_vision)
-
-    _, drafts, _ = await policy_service.ingest_document(
-        db_session, host, filename="rates.png", content_type="image/png", data=b"\x89PNG-bytes"
+    up = await client.post(
+        "/api/v1/policies/documents",
+        headers=auth_headers_for(host),
+        files={"file": ("rates.png", b"\x89PNG-bytes", "image/png")},
     )
 
-    assert drafts[0].status == "draft" and any("image" in n for n in drafts[0].review_notes)
+    assert up.status_code == 422, up.text
+    assert up.json()["detail"] == PICTURE_REFUSAL
+    assert await db_session.scalar(select(func.count()).select_from(PolicyDocument).where(PolicyDocument.user_id == host.id)) == 0
 
 
 async def test_text_inside_a_document_cannot_make_anything_live(db_session, monkeypatch):
@@ -926,8 +941,10 @@ async def test_text_inside_a_document_cannot_make_anything_live(db_session, monk
 async def test_missing_ai_provider_is_a_clear_error_not_a_crash(db_session, monkeypatch):
     from app.config import settings
 
-    for key in ("groq_api_key", "anthropic_api_key", "openrouter_api_key"):
+    for key in ("groq_api_key", "anthropic_api_key"):
         monkeypatch.setattr(settings, key, None)
+    monkeypatch.setattr(settings, "openrouter_api_key", "test-key")  # an OpenRouter key alone does not read documents
+    _forbid_openrouter(monkeypatch)
     host = await _host(db_session)
     with pytest.raises(PolicyParseError, match="isn't set up"):
         await policy_service.ingest_document(db_session, host, filename="t.txt", content_type=None, data=b"Pets are not allowed.")

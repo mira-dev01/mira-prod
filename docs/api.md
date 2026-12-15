@@ -197,7 +197,7 @@ The host's booking and house policies (cancellation, age limits, pets, …), hos
 | `DELETE /policies/{id}` | Remove (a live one is removed from the knowledge base; removing a property override returns that property to the host-wide policy) | required |
 | `POST /policies/{id}/approve` | Make a draft live; replaces a live policy of the same topic and scope (`replaced: true`). Optional body `{apply_to_all?, property_ids?}` overrides who it applies to while reviewing: `apply_to_all` → host-wide; `property_ids` → each chosen property's own (the draft becomes the first, the rest are copies). No body keeps the scope the document gave it | required |
 | `POST /policies/approve-all` | `{document_id?}` — approve every draft, or one document's | required |
-| `POST /policies/documents` | Multipart `file` (PDF, .docx, .xlsx, .csv, .txt, .md, PNG/JPG/WebP, ≤ 8 MB). Returns the `document`, the new `drafts` and `skipped` (already on file). 422 with a plain reason when it can't be read | required |
+| `POST /policies/documents` | Multipart `file` (PDF, .docx, .xlsx, .csv, .txt, .md, ≤ 8 MB; pictures are refused). Returns the `document`, the new `drafts` and `skipped` (already on file). 422 with a plain reason when it can't be read | required |
 
 ## `agent_config.py` — `/agent-config`
 

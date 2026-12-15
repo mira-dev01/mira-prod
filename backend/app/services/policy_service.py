@@ -720,9 +720,7 @@ async def ingest_document(
             # instead of reaching every property as a host-wide rule.
             targets = [prop for prop in properties if mentions_property(f"{item.title} {item.text}", prop)]
         notes: list[str] = []
-        if result.from_image:
-            notes.append("Read from an image -- check this carefully against the original.")
-        elif item.excerpt and haystack is not None and _norm(item.excerpt) not in haystack:
+        if item.excerpt and haystack is not None and _norm(item.excerpt) not in haystack:
             notes.append("Couldn't find this exact wording in the document -- check it against the original.")
         if unmatched:
             notes.append("The document mentions " + ", ".join(unmatched) + f", which {UNMATCHED_NOTE_MARK}.")

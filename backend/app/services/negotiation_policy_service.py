@@ -235,15 +235,6 @@ async def _call_anthropic(prompt: str) -> str:
     return "".join(block.text for block in response.content if block.type == "text")
 
 
-async def _call_openrouter(prompt: str) -> str:
-    client = llm_clients.openrouter_client(llm_clients.DOCUMENT)
-    response = await client.chat.completions.create(
-        model=settings.openrouter_model,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    return response.choices[0].message.content or ""
-
-
 async def call_configured_llm_for_json(prompt: str, no_provider_error: Exception) -> str:
     """Shared one-shot JSON-extraction call, same provider-selection order
     this module's own parse_negotiation_policy_text uses. Kept as a public
@@ -253,13 +244,12 @@ async def call_configured_llm_for_json(prompt: str, no_provider_error: Exception
     copy of this provider-selection plumbing. Raises no_provider_error (the
     caller's own exception type) when nothing is configured, so each
     caller's error message/type stays specific to what it was trying to do.
+    Text parsing goes to Groq or Anthropic only, never OpenRouter.
     """
     if settings.llm_provider == "anthropic" and settings.anthropic_api_key:
         return await _call_anthropic(prompt)
     if settings.groq_api_key:
         return await _call_groq(prompt)
-    if settings.openrouter_api_key:
-        return await _call_openrouter(prompt)
     raise no_provider_error
 
 
@@ -276,7 +266,7 @@ async def parse_negotiation_policy_text(policy_text: str) -> list[dict]:
     raw = await call_configured_llm_for_json(
         prompt,
         NegotiationPolicyParseError(
-            "No LLM provider is configured (GROQ_API_KEY/ANTHROPIC_API_KEY/OPENROUTER_API_KEY)"
+            "No LLM provider is configured (GROQ_API_KEY/ANTHROPIC_API_KEY)"
         ),
     )
     return _extract_json_rules(raw)

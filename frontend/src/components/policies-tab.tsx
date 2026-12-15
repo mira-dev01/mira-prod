@@ -15,7 +15,7 @@ import { api, ApiError } from "@/lib/api";
 import { cn, matchesSearch } from "@/lib/utils";
 import type { PolicyOut, PolicyOverview, PolicyProperty } from "@/lib/types";
 
-const ACCEPT = ".pdf,.docx,.xlsx,.csv,.txt,.md,.png,.jpg,.jpeg,.webp";
+const ACCEPT = ".pdf,.docx,.xlsx,.csv,.txt,.md";
 const OTHER = "other";
 
 // The one separator used between entries: a soft rule.
@@ -720,7 +720,7 @@ export function PoliciesTab({
     <Sheet>
       <Toolbar className="justify-between gap-y-4">
         <div className="max-w-md space-y-1">
-          <Hint>Nothing is used until you approve it. Upload a PDF, Word, Excel, CSV, text file or photo.</Hint>
+          <Hint>Nothing is used until you approve it. Upload a PDF, Word, Excel, CSV or text file.</Hint>
           {uploading && <Hint>Long documents are read in parts, so this can take a minute.</Hint>}
           {uploadError && (
             <p role="alert" className="text-sm text-destructive">

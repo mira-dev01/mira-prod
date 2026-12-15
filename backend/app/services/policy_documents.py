@@ -5,11 +5,11 @@ ever produces *proposals*: nothing here writes to the database or reaches the
 agent. Every proposed policy comes back with the wording it was read from, and
 policy_service stores them as drafts the host must approve one by one.
 
-What it reads: PDF, Word (.docx), Excel (.xlsx), CSV and plain text as text;
-PNG/JPG/WebP through a vision model. Old binary formats (.doc, .xls) and PDFs
-that are only scanned pictures are refused with a plain explanation rather than
-guessed at. Failures raise PolicyParseError with a message safe to show the
-host; nothing is ever invented to fill a gap.
+What it reads: PDF, Word (.docx), Excel (.xlsx), CSV and plain text, all as
+text. Old binary formats (.doc, .xls) and PDFs with no selectable text are
+refused with a plain explanation rather than guessed at. Failures raise
+PolicyParseError with a message safe to show the host; nothing is ever invented
+to fill a gap.
 
 The files are parsed in memory and not kept.
 """
@@ -17,7 +17,6 @@ The files are parsed in memory and not kept.
 from __future__ import annotations
 
 import asyncio
-import base64
 import csv
 import io
 import json
@@ -53,7 +52,7 @@ TEXT_MAX = 800
 EXCERPT_MAX = 400
 
 _TEXT_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".csv", ".txt", ".md"}
-_IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+_PICTURE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".heic"}
 _LEGACY = {".doc": "Word (.doc)", ".xls": "Excel (.xls)", ".ppt": "PowerPoint", ".pptx": "PowerPoint"}
 
 
@@ -74,7 +73,6 @@ class ParsedItem:
 class ParseResult:
     items: list[ParsedItem]
     truncated: bool
-    from_image: bool
 
 
 def _extension(filename: str) -> str:
@@ -105,10 +103,10 @@ def _pdf_text(data: bytes) -> str:
     except PolicyParseError:
         raise
     except Exception:
-        raise PolicyParseError("Couldn't read this PDF. Try saving it again, or upload it as an image.")
+        raise PolicyParseError("Couldn't read this PDF. Try saving it again, or upload a .docx instead.")
     if len(text.strip()) < 40:
         raise PolicyParseError(
-            "This PDF has no selectable text (it looks like a scan). Upload it as an image (PNG or JPG) instead."
+            "This PDF has no selectable text (it looks like a scan). Upload a PDF with selectable text, or a .docx."
         )
     return text
 
@@ -193,16 +191,16 @@ def unsupported_message(filename: str) -> str:
     ext = _extension(filename)
     if ext in _LEGACY:
         return f"{_LEGACY[ext]} files can't be read. Save it as .docx / .xlsx (or PDF) and upload that."
-    return "Upload a PDF, Word (.docx), Excel (.xlsx), CSV or text file, or an image (PNG, JPG, WebP)."
+    if ext in _PICTURE_EXTENSIONS:
+        return "Pictures can't be read. Upload a PDF, Word, Excel, CSV or text file."
+    return "Upload a PDF, Word (.docx), Excel (.xlsx), CSV or text file."
 
 
 def kind_of(filename: str) -> str:
-    """"text" | "image"; raises PolicyParseError otherwise."""
+    """Returns "text"; raises PolicyParseError for a type that isn't read."""
     ext = _extension(filename)
     if ext in _TEXT_EXTENSIONS:
         return "text"
-    if ext in _IMAGE_TYPES:
-        return "image"
     raise PolicyParseError(unsupported_message(filename))
 
 
@@ -390,31 +388,6 @@ async def _call_text_llm(prompt: str) -> str:
     return await asyncio.wait_for(call, LLM_TIMEOUT_SECONDS)
 
 
-async def _call_vision_llm(prompt: str, image: bytes, mime: str) -> str:
-    if not settings.openrouter_api_key:
-        raise PolicyParseError(
-            "Reading images isn't set up yet. Upload a PDF, Word, Excel or text file instead."
-        )
-    client = llm_clients.openrouter_client(llm_clients.DOCUMENT)
-    url = f"data:{mime};base64,{base64.b64encode(image).decode()}"
-    response = await asyncio.wait_for(
-        client.chat.completions.create(
-            model=settings.openrouter_model,
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt + "(the document is the attached image)"},
-                        {"type": "image_url", "image_url": {"url": url}},
-                    ],
-                }
-            ],
-        ),
-        LLM_TIMEOUT_SECONDS,
-    )
-    return response.choices[0].message.content or ""
-
-
 async def _read_section(prompt: str, section: str, valid: set[str]) -> list[ParsedItem]:
     """One section, tried CHUNK_ATTEMPTS times: a model that returns broken JSON or
     times out once usually succeeds on the next try. A missing provider is not retried."""
@@ -470,23 +443,19 @@ async def read_document(
     *,
     topics: list[tuple[str, str, str]],
     property_names: list[str],
-) -> tuple[ParseResult, str | None]:
-    """(result, source text). The text is None for an image -- there is no
-    extracted wording to check the model's quotes against."""
+) -> tuple[ParseResult, str]:
+    """(result, source text)."""
     if not data:
         raise PolicyParseError("This file is empty.")
     if len(data) > MAX_BYTES:
         raise PolicyParseError(f"This file is larger than {MAX_BYTES // (1024 * 1024)} MB. Please upload a smaller one.")
-    kind = kind_of(filename)
+    kind_of(filename)
     prompt = build_prompt(topics, property_names)
     valid = {key for key, _, _ in topics}
     try:
-        if kind == "image":
-            raw = await _call_vision_llm(prompt, data, _IMAGE_TYPES[_extension(filename)])
-            return ParseResult(clean_items(raw, valid), truncated=False, from_image=True), None
         text, truncated = await asyncio.to_thread(extract_text, filename, data)
         items, incomplete = await _read_sections(prompt, split_into_sections(text), valid)
-        return ParseResult(items, truncated=truncated or incomplete, from_image=False), text
+        return ParseResult(items, truncated=truncated or incomplete), text
     except PolicyParseError:
         raise
     except asyncio.TimeoutError:
