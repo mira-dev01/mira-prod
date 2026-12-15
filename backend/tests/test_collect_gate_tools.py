@@ -256,9 +256,9 @@ async def test_nothing_is_looked_up_when_every_needed_detail_is_known(test_user,
     lookups = []
     real = tool_handlers._get_property
 
-    async def counting(db, property_id):
+    async def counting(db, property_id, host_user_id):
         lookups.append(property_id)
-        return await real(db, property_id)
+        return await real(db, property_id, host_user_id)
 
     state = ConversationState()
     state.slots.update({"guest_name": "Asha", "phone": "+919999999999"})
@@ -269,7 +269,8 @@ async def test_nothing_is_looked_up_when_every_needed_detail_is_known(test_user,
         params, property_id=str(test_property.id), check_in=check_in, check_out=check_out
     )
     assert params.envelope["status"] == "ok"
-    assert len(lookups) == 1  # the tool's own lookup only, none added by the gate
+    # the handler's own lookup + the ownership check before the property is locked; none added by the gate
+    assert len(lookups) == 2
 
 
 async def test_area_lock_treats_a_respelled_locality_as_the_locked_area(test_user):

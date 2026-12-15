@@ -131,6 +131,8 @@ class UserUpdate(BaseModel):
     discount_policy_text: str | None = None
     negotiation_allowed: bool | None = None
     max_discount_percent_override: float | None = Field(default=None, ge=0, le=100)
+    # Share of the stay total taken as an advance (0 < pct <= 100); see User.advance_payment_percent.
+    advance_payment_percent: float | None = Field(default=None, gt=0, le=100)
     allow_pets: bool | None = None
     allow_early_checkin: bool | None = None
     # Editable later from the Profile page -- None (the default, "this
@@ -248,6 +250,7 @@ class UserOut(BaseModel):
     discount_policy_text: str | None
     negotiation_allowed: bool
     max_discount_percent_override: float | None
+    advance_payment_percent: float | None = None
     allow_pets: bool | None
     allow_early_checkin: bool | None
     photo_url: str | None

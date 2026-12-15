@@ -1,3 +1,4 @@
+import uuid
 from datetime import date, timedelta
 
 import pytest
@@ -28,14 +29,14 @@ async def test_check_calendar_available(test_property, db_session):
     args = CheckCalendarArgs(
         property_id=str(test_property.id), check_in=today + timedelta(days=10), check_out=today + timedelta(days=12)
     )
-    result = await tool_handlers.handle_check_calendar(db_session, args)
+    result = await tool_handlers.handle_check_calendar(db_session, args, host_user_id=test_property.user_id)
     assert "AVAILABLE" in result
     assert test_property.name in result
 
 
 async def test_check_calendar_unknown_property(db_session):
     args = CheckCalendarArgs(property_id="00000000-0000-0000-0000-000000000000", check_in=date.today(), check_out=date.today() + timedelta(days=1))
-    result = await tool_handlers.handle_check_calendar(db_session, args)
+    result = await tool_handlers.handle_check_calendar(db_session, args, host_user_id=uuid.uuid4())
     assert "couldn't find" in result.lower()
 
 
@@ -49,7 +50,7 @@ async def test_check_calendar_on_checked_fires_with_real_property_and_availabili
     )
     calls = []
     await tool_handlers.handle_check_calendar(
-        db_session, args, on_checked=lambda property_, available: calls.append((property_.name, available))
+        db_session, args, host_user_id=test_property.user_id, on_checked=lambda property_, available: calls.append((property_.name, available))
     )
     assert calls == [(test_property.name, True)]
 
@@ -60,7 +61,7 @@ async def test_check_calendar_on_checked_never_fires_on_not_found(db_session):
     )
     calls = []
     await tool_handlers.handle_check_calendar(
-        db_session, args, on_checked=lambda property_, available: calls.append((property_.name, available))
+        db_session, args, host_user_id=uuid.uuid4(), on_checked=lambda property_, available: calls.append((property_.name, available))
     )
     assert calls == []
 
@@ -73,7 +74,7 @@ async def test_check_calendar_exceeds_max_guests(test_property, db_session):
         check_out=today + timedelta(days=12),
         num_guests=test_property.max_guests + 5,
     )
-    result = await tool_handlers.handle_check_calendar(db_session, args)
+    result = await tool_handlers.handle_check_calendar(db_session, args, host_user_id=test_property.user_id)
     assert "sleeps up to" in result
 
 
@@ -89,7 +90,7 @@ async def test_check_calendar_rejects_saturday_only_when_rule_enabled(test_prope
     args = CheckCalendarArgs(
         property_id=str(test_property.id), check_in=saturday, check_out=saturday + timedelta(days=1)
     )
-    result = await tool_handlers.handle_check_calendar(db_session, args)
+    result = await tool_handlers.handle_check_calendar(db_session, args, host_user_id=test_property.user_id)
     assert "two-night minimum" in result.lower()
     assert "saturday" in result.lower()
 
@@ -102,7 +103,7 @@ async def test_check_calendar_allows_saturday_sunday_when_rule_enabled(test_prop
     args = CheckCalendarArgs(
         property_id=str(test_property.id), check_in=saturday, check_out=saturday + timedelta(days=2)
     )
-    result = await tool_handlers.handle_check_calendar(db_session, args)
+    result = await tool_handlers.handle_check_calendar(db_session, args, host_user_id=test_property.user_id)
     assert "AVAILABLE" in result
 
 
@@ -115,7 +116,7 @@ async def test_check_calendar_allows_saturday_only_when_rule_disabled(test_prope
     args = CheckCalendarArgs(
         property_id=str(test_property.id), check_in=saturday, check_out=saturday + timedelta(days=1)
     )
-    result = await tool_handlers.handle_check_calendar(db_session, args)
+    result = await tool_handlers.handle_check_calendar(db_session, args, host_user_id=test_property.user_id)
     assert "AVAILABLE" in result
 
 
@@ -129,7 +130,7 @@ async def test_check_calendar_saturday_rule_does_not_block_non_saturday_one_nigh
     tuesday = saturday + timedelta(days=3)  # Saturday + 3 = Tuesday
     assert tuesday.weekday() == 1
     args = CheckCalendarArgs(property_id=str(test_property.id), check_in=tuesday, check_out=tuesday + timedelta(days=1))
-    result = await tool_handlers.handle_check_calendar(db_session, args)
+    result = await tool_handlers.handle_check_calendar(db_session, args, host_user_id=test_property.user_id)
     assert "AVAILABLE" in result
 
 
@@ -166,42 +167,12 @@ async def test_check_calendar_weekend_minimum_stay_rule_blocks_short_weekend_sta
     assert "minimum stay of 2 nights" in result
 
 
-async def test_check_calendar_weekend_minimum_stay_rule_ignored_without_host_user_id(
-    test_property, db_session, test_user
-):
-    """Confirms the rule lookup is genuinely gated on host_user_id being
-    passed -- a caller that omits it (host_user_id=None, the existing
-    default) sees zero behavior change, same fail-closed guarantee as
-    every other host-policy lookup in this codebase."""
-    from app.models.negotiation_rule import NegotiationRule
-
-    db_session.add(
-        NegotiationRule(
-            host_id=test_user.id,
-            rule_type="minimum_stay_nights",
-            condition={"weekend_min_nights": 2},
-            property_ids=[str(test_property.id)],
-            status="approved",
-        )
-    )
-    await db_session.commit()
-
-    def _next_weekday(start: date, weekday: int) -> date:
-        delta = (weekday - start.weekday()) % 7
-        return start + timedelta(days=delta or 7)
-
-    friday = _next_weekday(date.today(), 4)
-    args = CheckCalendarArgs(
-        property_id=str(test_property.id), check_in=friday, check_out=friday + timedelta(days=1)
-    )
-    result = await tool_handlers.handle_check_calendar(db_session, args)
-    assert "AVAILABLE" in result
 async def test_get_pricing_includes_total(test_property, db_session):
     today = date.today()
     args = GetPricingArgs(
         property_id=str(test_property.id), check_in=today + timedelta(days=1), check_out=today + timedelta(days=3), num_guests=2
     )
-    result = await tool_handlers.handle_get_pricing(db_session, args)
+    result = await tool_handlers.handle_get_pricing(db_session, args, host_user_id=test_property.user_id)
     assert "total" in result.lower()
     assert test_property.name in result
 
@@ -228,7 +199,7 @@ async def test_get_pricing_nights_only_base_price_property_quotes_without_caveat
     # required, and no estimate caveat since base_price*nights is always
     # exact for this kind of property, dates or not.
     args = GetPricingArgs(property_id=str(test_property.id), nights=3, num_guests=2)
-    result = await tool_handlers.handle_get_pricing(db_session, args)
+    result = await tool_handlers.handle_get_pricing(db_session, args, host_user_id=test_property.user_id)
     assert "total" in result.lower()
     assert "3 night" in result
     assert "ballpark" not in result.lower()
@@ -244,7 +215,7 @@ async def test_get_pricing_nights_only_smart_pricing_property_adds_estimate_cave
     await db_session.commit()
 
     args = GetPricingArgs(property_id=str(test_property.id), nights=3, num_guests=2)
-    result = await tool_handlers.handle_get_pricing(db_session, args)
+    result = await tool_handlers.handle_get_pricing(db_session, args, host_user_id=test_property.user_id)
     assert "total" in result.lower()
     assert "ballpark" in result.lower()
     assert "week" in result.lower()
@@ -350,7 +321,7 @@ async def test_get_pricing_on_priced_fires_with_real_property_and_breakdown(test
     )
     calls = []
     await tool_handlers.handle_get_pricing(
-        db_session, args, on_priced=lambda property_, breakdown: calls.append((property_.name, breakdown.total))
+        db_session, args, host_user_id=test_property.user_id, on_priced=lambda property_, breakdown: calls.append((property_.name, breakdown.total))
     )
     assert len(calls) == 1
     assert calls[0][0] == test_property.name
@@ -379,7 +350,7 @@ async def test_get_pricing_never_quotes_zero_when_base_price_is_zero(test_user, 
     )
     calls = []
     result = await tool_handlers.handle_get_pricing(
-        db_session, args, on_priced=lambda property_, breakdown: calls.append(property_)
+        db_session, args, host_user_id=test_user.id, on_priced=lambda property_, breakdown: calls.append(property_)
     )
     # Returns the price-unavailable directive, not a numeric quote.
     assert result == tool_handlers._PRICE_UNAVAILABLE_MESSAGE
@@ -503,7 +474,7 @@ async def test_dispatch_technician_finds_specialist(test_property, db_session):
     await db_session.commit()
 
     args = DispatchTechnicianArgs(property_id=str(test_property.id), issue_type="plumbing", urgency="high")
-    result = await tool_handlers.handle_dispatch_technician(db_session, args, call_session_id=None)
+    result = await tool_handlers.handle_dispatch_technician(db_session, args, call_session_id=None, host_user_id=test_property.user_id)
     assert "Plumber Joe" in result
 
     notifications = await list_notifications(db_session)
@@ -512,7 +483,7 @@ async def test_dispatch_technician_finds_specialist(test_property, db_session):
 
 async def test_dispatch_technician_no_technician_on_file(test_property, db_session):
     args = DispatchTechnicianArgs(property_id=str(test_property.id), issue_type="lock", urgency="emergency")
-    result = await tool_handlers.handle_dispatch_technician(db_session, args, call_session_id=None)
+    result = await tool_handlers.handle_dispatch_technician(db_session, args, call_session_id=None, host_user_id=test_property.user_id)
     assert "don't have" in result.lower()
 
 
@@ -596,7 +567,7 @@ async def test_negotiate_rate_returns_message(test_property, db_session):
         guest_offer=1,
         guest_loyalty="frequent",
     )
-    result = await tool_handlers.handle_negotiate_rate(db_session, args)
+    result = await tool_handlers.handle_negotiate_rate(db_session, args, host_user_id=test_property.user_id)
     assert test_property.name in result
 
 

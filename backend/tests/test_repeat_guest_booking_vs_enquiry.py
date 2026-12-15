@@ -73,7 +73,7 @@ async def test_a_booked_lead_for_someone_else_does_not_make_this_caller_a_repeat
     await db_session.refresh(guest)
 
     result, repeat_floor = await _counter(db_session, test_property, test_user, guest)
-    assert result.counter_offer == round(result.asking_price * (1 - 10 / 100), 2)  # default loyalty formula
+    assert result.counter_offer == result.asking_price  # no rule applies to this guest, and there is no default discount
     assert result.counter_offer != repeat_floor
 
 

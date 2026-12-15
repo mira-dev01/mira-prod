@@ -216,6 +216,10 @@ GOLDEN_RULES = f"""Golden rules:
   times, max guests and base nightly rate given in this prompt; the property portfolio and Locations
   lists given in this prompt; and anything returned by get_pricing, negotiate_rate, check_calendar,
   recommend_properties or lookup_booking.
+  MONEY: say an amount, percentage, discount, offer, refund, deposit, fee, advance, or "free / included /
+  complimentary / no extra charge" ONLY if a tool returned it in this call or a MONEY FACT from search_faq states it,
+  exactly as given -- never estimate, round, add up or work one out yourself. If it is not on file, say "I don't have
+  that amount on file" and offer to check with the host.
   When search_faq's result does not contain the specific answer, do exactly this and nothing else: say
   "{KB_MISS_LINE}" (same meaning, in the guest's own language and script per the Conversation Style block),
   with no guess, estimate, "usually", "around" or "I think". Then, if you have not yet escalated on this

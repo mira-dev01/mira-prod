@@ -81,7 +81,7 @@ from app.services.property.pitch_formatter import (
     render_recommendation_text,
 )
 from app.utils.dates import today_ist
-from app.voice import collect_gate
+from app.voice import booking_readback, collect_gate
 from app.voice.conversation_state import ConversationState
 from app.voice.kb_grounding_guard import KnowledgeGroundingGuardProcessor
 from app.voice.property_recommendation_guard import PropertyRecommendationGuardProcessor
@@ -237,6 +237,35 @@ def build_voice_tools(
             o.get("offer_percent") and o.get("property_id") == str(property_id) for o in state.recommendations_shown
         )
 
+    async def _readback_blocks(params: FunctionCallParams) -> bool:
+        """Readback before booking: True when the booking step must not go ahead yet (the agent has been told to
+        read the booking back and wait for a clear yes, or why it cannot go ahead). See app/voice/booking_readback.py."""
+        guest_texts = _recent_guest_texts(params, limit=1)
+        decision = booking_readback.evaluate(
+            state.readback, state.quoted_price, state.turn_index, guest_texts[0] if guest_texts else None
+        )
+        if decision.allowed:
+            return False
+        if decision.sentence is not None and property_recommendation_guard is not None:
+            # The next reply must say the readback exactly (checked in property_recommendation_guard).
+            property_recommendation_guard.record_tool_result(
+                "booking_readback",
+                {
+                    "sentence": decision.sentence,
+                    "amounts": booking_readback.money_in(decision.sentence),
+                    "days": [
+                        d.day
+                        for d in (
+                            _parse_iso_date(state.quoted_price.get("check_in")),
+                            _parse_iso_date(state.quoted_price.get("check_out")),
+                        )
+                        if d is not None
+                    ],
+                },
+            )
+        await params.result_callback(ToolOutcome.needs_clarification(decision.text))
+        return True
+
     def _area_needs_confirmation(params: FunctionCallParams, requested: str | None) -> bool:
         """Area lock: once the guest has named an area, searches stay in it
         unless the guest changes it. A different area the guest did not just
@@ -302,7 +331,7 @@ def build_voice_tools(
                 if raw and _parse_iso_date(raw) is None:
                     return False
             async with AsyncSessionLocal() as db:
-                found = await tool_handlers._get_property(db, property_id_arg)
+                found = await tool_handlers._get_property(db, property_id_arg, host_user_id)
             if found is None:
                 return False
             property_name = found.name
@@ -433,7 +462,10 @@ def build_voice_tools(
                     state.set_slot("check_in", args.check_in)
                     state.set_slot("check_out", args.check_out)
                 state.set_slot("num_guests", args.num_guests)
-                state.lock_property(args.property_id)
+                # Only a property THIS host owns can become the call's property: another host's id never reaches
+                # the state that search_faq / request_host_transfer fall back on.
+                if await tool_handlers._get_property(db, args.property_id, host_user_id) is not None:
+                    state.lock_property(args.property_id)
                 state.mark_checking_availability()
             except ValidationError as exc:
                 result = ToolOutcome.invalid_arguments(exc)
@@ -467,6 +499,12 @@ def build_voice_tools(
                 family trip, a shoot ...).
             special_request: Anything special the guest asked the villa team for, if they did.
         """
+        # A quote that is an estimate or has no exact dates cannot be paid for: the handler below says so. Any other
+        # quote must first be read back to the guest and confirmed with a clear yes.
+        quote = state.quoted_price
+        if quote and not quote.get("is_estimate") and quote.get("check_in") and quote.get("check_out"):
+            if await _readback_blocks(params):
+                return
         async with AsyncSessionLocal() as db:
             result = await tool_handlers.handle_send_payment_link(
                 db,
@@ -651,7 +689,10 @@ def build_voice_tools(
                 elif args.nights is not None:
                     state.set_slot("nights", args.nights)
                 state.set_slot("num_guests", args.num_guests)
-                state.lock_property(args.property_id)
+                # Only a property THIS host owns can become the call's property: another host's id never reaches
+                # the state that search_faq / request_host_transfer fall back on.
+                if await tool_handlers._get_property(db, args.property_id, host_user_id) is not None:
+                    state.lock_property(args.property_id)
                 state.mark_checking_availability()
 
                 # Vague-timeline pricing: a guest-stated loose window
@@ -690,6 +731,9 @@ def build_voice_tools(
                         stay_scope=args.stay_scope,
                         rooms=args.rooms,
                         bill=breakdown.bill,
+                        num_guests=args.num_guests,
+                        advance=breakdown.advance,
+                        balance=breakdown.balance,
                     )
                     # Phase 4F: a plain get_pricing quote supersedes any
                     # earlier negotiation as "the current price fact" --
@@ -703,6 +747,9 @@ def build_voice_tools(
                         property_recommendation_guard.record_tool_result(
                             "get_pricing", {"property_name": property_.name, "total": breakdown.total}
                         )
+                    if breakdown.discount_amount and kb_grounding_guard is not None:
+                        # The longer-stay discount is the host's own pricing rule, applied by the tool: speakable.
+                        kb_grounding_guard.record_money_claims("get_pricing", {"discount", "offer"})
 
                 result = await tool_handlers.handle_get_pricing(
                     db,
@@ -742,7 +789,7 @@ def build_voice_tools(
                     urgency=urgency,
                     guest_phone=guest_phone or caller_number,
                 )
-                result = await tool_handlers.handle_dispatch_technician(db, args, call_session_id)
+                result = await tool_handlers.handle_dispatch_technician(db, args, call_session_id, host_user_id)
             except ValidationError as exc:
                 result = ToolOutcome.invalid_arguments(exc)
         await params.result_callback(result)
@@ -776,7 +823,7 @@ def build_voice_tools(
             if unsupported:
                 detail = "; ".join(f"{v.kind}={v.detail}" for v in unsupported)
                 logger.warning("kb_guard_would_block_whatsapp violations=[{}] message={!r}", detail, message[:160])
-                if kb_grounding_guard.enforcing:
+                if kb_grounding_guard.enforcing or any(v.kind == "money" for v in unsupported):
                     await params.result_callback(
                         ToolOutcome.business_error(
                             "That message states details that are not on file for this property ("
@@ -897,6 +944,7 @@ def build_voice_tools(
         property_id: str | None = None,
         guest_phone: str | None = None,
         call_summary: str | None = None,
+        is_booking_request: bool = False,
     ):
         """Escalate urgent issue to property host.
 
@@ -909,7 +957,12 @@ def build_voice_tools(
             guest_phone: The guest's phone number, if known. Leave unset to use the
                 caller's own number automatically (see your instructions).
             call_summary: A short summary of the call so far.
+            is_booking_request: True ONLY when this passes the guest's booking request to the host (the guest
+                wants to book and the host will confirm or take payment). The booking is then read back to the
+                guest first and goes to the host only after they clearly say yes. Leave false for everything else.
         """
+        if is_booking_request and await _readback_blocks(params):
+            return
         async with AsyncSessionLocal() as db:
             try:
                 args = EscalateToHostArgs(
@@ -1153,6 +1206,9 @@ def build_voice_tools(
                         is_estimate=negotiation_result.is_estimate,
                         stay_scope=args.stay_scope,
                         rooms=args.rooms,
+                        num_guests=args.num_guests or state.slots.get("num_guests"),
+                        advance=negotiation_result.advance,
+                        balance=negotiation_result.balance,
                     )
                     state.record_negotiation_decision(
                         property_name=property_.name,
@@ -1171,6 +1227,13 @@ def build_voice_tools(
                             "negotiate_rate",
                             {"property_name": property_.name, "total": negotiation_result.counter_offer},
                         )
+                    if kb_grounding_guard is not None and (
+                        negotiation_result.floor_price < negotiation_result.asking_price
+                        or _stay_offer_pitched(args.property_id)
+                    ):
+                        # An approved rule authorised a price below the standard one (or the longer-stay offer is
+                        # already in the price): only then may the agent say "discount" / "offer".
+                        kb_grounding_guard.record_money_claims("negotiate_rate", {"discount", "offer"})
 
                 # Phase 4D: prior_events is this call's negotiation history
                 # BEFORE this invocation -- state.negotiation_events is only
@@ -1192,7 +1255,10 @@ def build_voice_tools(
                 state.record_negotiation_event(args.guest_offer, args.property_id)
                 if args.num_guests is not None:
                     state.set_slot("num_guests", args.num_guests)
-                state.lock_property(args.property_id)
+                # Only a property THIS host owns can become the call's property: another host's id never reaches
+                # the state that search_faq / request_host_transfer fall back on.
+                if await tool_handlers._get_property(db, args.property_id, host_user_id) is not None:
+                    state.lock_property(args.property_id)
                 state.mark_negotiating()
             except ValidationError as exc:
                 result = ToolOutcome.invalid_arguments(exc)
@@ -1562,6 +1628,11 @@ def build_voice_tools(
                 budget_basis_assumed=effective_basis == "unspecified" and state.budget_basis_clarification_asked,
             )
         rendered_result = render_recommendation_text(structured_result)
+        if kb_grounding_guard is not None and any(
+            card.stay_price is not None and card.stay_price.offer_percent for card in structured_result.options
+        ):
+            # The longer-stay offer pitched in this result is the host's own pricing rule: speakable.
+            kb_grounding_guard.record_money_claims("recommend_properties", {"discount", "offer"})
         if property_recommendation_guard is not None:
             property_recommendation_guard.record_tool_result("recommend_properties", structured_result)
         if not num_guests_is_derived:
@@ -1879,7 +1950,11 @@ def build_voice_tools(
             # was handed -- everything it then says is checked against them.
             def _on_result(_property, kb_result):
                 if kb_grounding_guard is not None:
-                    kb_grounding_guard.record_search(kb_result.status, [fact.text for fact in kb_result.facts])
+                    kb_grounding_guard.record_search(
+                        kb_result.status,
+                        [fact.text for fact in kb_result.facts],
+                        [str(fact.id) if fact.id else fact.source_ref for fact in kb_result.facts],
+                    )
 
             result = await tool_handlers.handle_search_faq(
                 db,

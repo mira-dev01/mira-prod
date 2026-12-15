@@ -105,6 +105,7 @@ from app.voice.low_confidence_transcript_guard import KnownEntities, LowConfiden
 from app.voice.kb_grounding_guard import (
     KnowledgeGroundingGuardProcessor,
     build_portfolio_text,
+    build_static_money_text,
     build_static_text,
     guest_text_from_context,
     last_guest_utterance,
@@ -112,6 +113,7 @@ from app.voice.kb_grounding_guard import (
 from app.voice.meta_commentary_guard import MetaCommentaryGuardProcessor
 from app.voice.premature_end_call_guard import PrematureEndCallGuardProcessor
 from app.voice.property_recommendation_guard import PropertyRecommendationGuardProcessor
+from app.voice.property_scope_guard import PropertyScopeGuardProcessor
 from app.voice.redundant_context_guard import RedundantContextGuardProcessor
 from app.voice.repetition_guard import RepetitionGuardProcessor
 from app.voice.response_shape_guard import ResponseShapeValidatorProcessor
@@ -1407,6 +1409,38 @@ async def _load_known_entities(host_user_id: uuid.UUID, property_id: uuid.UUID |
         return KnownEntities()
 
 
+async def _build_property_scope_guard(
+    *, host_user_id: uuid.UUID, call_session_id: uuid.UUID, context_holder: dict
+) -> PropertyScopeGuardProcessor | None:
+    """The guard that keeps the agent's spoken reply to THIS host's properties (app/voice/property_scope_guard.py).
+    Fails open: if the host's own property ids or the other hosts' names cannot be loaded, the call runs without
+    it (a warning is logged) rather than failing to start."""
+    from app.services import property_scope
+
+    if settings.property_scope_guard_mode == "off":
+        return None
+    try:
+        foreign_names = await property_scope.foreign_property_names(host_user_id)
+        async with AsyncSessionLocal() as db:
+            own_ids = frozenset(
+                str(pid) for pid in (await db.scalars(select(Property.id).where(Property.user_id == host_user_id))).all()
+            )
+    except Exception:
+        logger.exception("property_scope_guard: could not load property names -- continuing without it")
+        return None
+
+    async def leak_sink(kind: str, matched: str, sentence: str) -> None:
+        await property_scope.record_property_leak(call_session_id, host_user_id, kind, matched, sentence)
+
+    return PropertyScopeGuardProcessor(
+        mode=settings.property_scope_guard_mode,
+        foreign_names=foreign_names,
+        own_property_ids=own_ids,
+        guest_text_provider=lambda: guest_text_from_context(context_holder.get("context")),
+        leak_sink=leak_sink,
+    )
+
+
 async def _build_kb_grounding_guard(
     *,
     host_user_id: uuid.UUID,
@@ -1425,6 +1459,7 @@ async def _build_kb_grounding_guard(
     from app.services import kb_gap_service
 
     static_text = ""
+    static_money_text = ""
     portfolio_text = ""
     try:
         async with AsyncSessionLocal() as db:
@@ -1436,6 +1471,7 @@ async def _build_kb_grounding_guard(
                 properties = list((await db.scalars(select(Property).where(Property.user_id == host_user_id))).all())
         static_text = build_static_text(properties, host.name if host is not None else None, guest_known_name)
         portfolio_text = build_portfolio_text(properties)
+        static_money_text = build_static_money_text(properties)
     except Exception:
         logger.exception("kb_grounding_guard: could not load static property text -- continuing without it")
 
@@ -1464,8 +1500,10 @@ async def _build_kb_grounding_guard(
         gap_sink=gap_sink,
         guest_text_provider=lambda: guest_text_from_context(context_holder.get("context")),
         last_guest_utterance_provider=lambda: last_guest_utterance(context_holder.get("context")),
+        call_id=str(call_session_id),
     )
     guard.set_static_text(static_text)
+    guard.set_static_money_text(static_money_text)
     guard.set_portfolio_text(portfolio_text)
     return guard
 
@@ -1762,17 +1800,17 @@ async def _run_pipeline_inner(
         # tools' outputs; the LLM context it reads the guest's words from
         # doesn't exist yet, so it reads it through this holder.
         kb_context_holder: dict = {}
-        kb_grounding_guard = (
-            await _build_kb_grounding_guard(
-                host_user_id=host_user_id,
-                property_id=property_id,
-                call_session_id=call_session_id,
-                guest_known_name=guest_known_name,
-                conversation_state=conversation_state,
-                context_holder=kb_context_holder,
-            )
-            if settings.kb_guard_mode in ("shadow", "enforce")
-            else None
+        # Always installed: the money class of the guard is never optional, whatever kb_guard_mode says.
+        kb_grounding_guard = await _build_kb_grounding_guard(
+            host_user_id=host_user_id,
+            property_id=property_id,
+            call_session_id=call_session_id,
+            guest_known_name=guest_known_name,
+            conversation_state=conversation_state,
+            context_holder=kb_context_holder,
+        )
+        property_scope_guard = await _build_property_scope_guard(
+            host_user_id=host_user_id, call_session_id=call_session_id, context_holder=kb_context_holder
         )
         payments_enabled = False
         try:
@@ -1913,6 +1951,7 @@ async def _run_pipeline_inner(
                 meta_commentary_guard,
                 style_compliance_monitor,
                 *([kb_grounding_guard] if kb_grounding_guard is not None else []),
+                *([property_scope_guard] if property_scope_guard is not None else []),
                 property_recommendation_guard,
                 escalation_guard,
                 premature_end_call_guard,

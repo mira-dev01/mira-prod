@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from app.services.property.budget import canonical_budget_band
+from app.voice.booking_readback import ReadbackGate
 
 if TYPE_CHECKING:
     from pipecat.transcriptions.language import Language
@@ -344,6 +345,10 @@ class ConversationState:
     # the most recent negotiation decision is always the one to reference.
     last_negotiation_decision: dict[str, Any] | None = None
 
+    # Readback before booking (app/voice/booking_readback.py): which quote was read back to the guest and which one
+    # they said yes to. The payment link / booking request to the host goes ahead only for a confirmed quote.
+    readback: ReadbackGate = field(default_factory=ReadbackGate)
+
     # Attention/salience -- see Salience above. turn_index is a single
     # shared per-call counter (advanced by ConversationStyleProcessor on
     # every real guest TranscriptionFrame, the same "one real utterance = one
@@ -591,6 +596,9 @@ class ConversationState:
         stay_scope: str | None = None,
         rooms: int | None = None,
         bill: dict | None = None,
+        num_guests: int | None = None,
+        advance: int | float | None = None,
+        balance: int | float | None = None,
     ) -> None:
         """Phase 4.1 -- always overwrites, never merges: a later quote (a
         discount applied on request, or different dates) is always the
@@ -614,6 +622,11 @@ class ConversationState:
             # The line-by-line bill when the villa has full booking terms (None otherwise): what
             # send_payment_link turns into the amount, the split and the confirmation message.
             "bill": bill,
+            # What the booking readback (app/voice/booking_readback.py) states back to the guest. The advance and
+            # balance are worked out in code (app/services/quote_money.py); None when the host defines none.
+            "num_guests": num_guests,
+            "advance": advance,
+            "balance": balance,
         }
 
     def record_negotiation_decision(

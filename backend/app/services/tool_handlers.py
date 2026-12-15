@@ -55,6 +55,8 @@ from app.services import (
     payment_service,
     price_event_service,
     pricing_engine,
+    property_scope,
+    quote_money,
     spacez_pricing_terms,
     spacez_stay_bill,
     stay_scope,
@@ -185,12 +187,51 @@ async def _send_escalation_whatsapp(
         )
 
 
-async def _get_property(db: AsyncSession, property_id: str) -> Property | None:
+async def _get_property(db: AsyncSession, property_id: str, host_user_id: uuid.UUID) -> Property | None:
+    """The property, but ONLY if it belongs to the host on this call. Every property id the model passes to a
+    tool goes through here: another host's property is indistinguishable from one that does not exist."""
     try:
-        pid = uuid.UUID(property_id)
+        pid = uuid.UUID(str(property_id))
     except ValueError:
         return None
-    return await db.get(Property, pid)
+    property_ = await db.get(Property, pid)
+    if property_ is None or property_.user_id != host_user_id:
+        return None
+    return property_
+
+
+async def _note_if_foreign(
+    db: AsyncSession, property_id: str, host_user_id: uuid.UUID, call_session_id: uuid.UUID | None, tool: str
+) -> bool:
+    """Call after _get_property returned None. True (and an operator-only property_access_denied event) when the id
+    is a real property of ANOTHER host, as opposed to a mistyped or stale id."""
+    try:
+        pid = uuid.UUID(str(property_id))
+    except ValueError:
+        return False
+    other = await db.get(Property, pid)
+    if other is None or other.user_id == host_user_id:
+        return False
+    await property_scope.record_property_denied(call_session_id, host_user_id, tool, property_id)
+    return True
+
+
+async def _property_or_denial(
+    db: AsyncSession,
+    property_id: str,
+    host_user_id: uuid.UUID,
+    call_session_id: uuid.UUID | None,
+    tool: str,
+    not_found_message: str,
+) -> tuple[Property | None, ToolBusinessError | None]:
+    """(property, None) when the host owns it, else (None, the error to hand back). Another host's property
+    is logged for the operator and the agent hears only "I couldn't find that property."."""
+    property_ = await _get_property(db, property_id, host_user_id)
+    if property_ is not None:
+        return property_, None
+    if await _note_if_foreign(db, property_id, host_user_id, call_session_id, tool):
+        return None, ToolBusinessError(property_scope.DENIED_PROPERTY_MESSAGE)
+    return None, ToolBusinessError(not_found_message)
 
 
 def _past_dates_error(check_in: date) -> ToolBusinessError | None:
@@ -301,7 +342,7 @@ async def _double_occupancy_answer(
     property_: Property,
     args: CheckCalendarArgs,
     conflicts,
-    host_user_id: uuid.UUID | None,
+    host_user_id: uuid.UUID,
     call_session_id: uuid.UUID | None,
     guest_profile_id: uuid.UUID | None,
 ) -> str:
@@ -336,7 +377,7 @@ async def _double_occupancy_answer(
         )
         is not None
     )
-    if host_user_id is not None and not already_raised:
+    if not already_raised:
         try:
             await handle_escalate_to_host(
                 db,
@@ -376,7 +417,7 @@ async def _double_occupancy_answer(
 async def _with_alternatives(
     db: AsyncSession,
     property_: Property,
-    host_user_id: uuid.UUID | None,
+    host_user_id: uuid.UUID,
     scope: str,
     args: CheckCalendarArgs,
     nights: int,
@@ -436,7 +477,7 @@ async def _with_alternatives(
 async def handle_check_calendar(
     db: AsyncSession,
     args: CheckCalendarArgs,
-    host_user_id: uuid.UUID | None = None,
+    host_user_id: uuid.UUID,
     call_session_id: uuid.UUID | None = None,
     guest_profile_id: uuid.UUID | None = None,
     on_checked: Callable[[Property, bool], None] | None = None,
@@ -455,9 +496,16 @@ async def handle_check_calendar(
     not-found/invalid-dates/capacity/minimum-nights early returns above,
     since none of those represent a real yes/no answer to "is it available").
     """
-    property_ = await _get_property(db, args.property_id)
-    if property_ is None:
-        return ToolBusinessError("I couldn't find that property. Could you confirm which listing you're asking about?")
+    property_, denied = await _property_or_denial(
+        db,
+        args.property_id,
+        host_user_id,
+        call_session_id,
+        "check_calendar",
+        "I couldn't find that property. Could you confirm which listing you're asking about?",
+    )
+    if denied is not None:
+        return denied
 
     if args.check_out <= args.check_in:
         return ToolBusinessError("The check-out date needs to be after check-in. Could you confirm the dates?")
@@ -524,22 +572,21 @@ async def handle_check_calendar(
         available = await calendar_service.is_available(db, property_.id, args.check_in, args.check_out)
     nights = (args.check_out - args.check_in).days
 
-    if host_user_id is not None:
-        # After the availability check, not before: whether the exact dates
-        # came back available decides the temperature floor (availability
-        # discussed = warm, availability confirmed = hot -- see
-        # app/services/lead_temperature.py).
-        await lead_service.backfill_lead_from_engagement(
-            db,
-            host_user_id,
-            call_session_id,
-            property_.name,
-            args.check_in,
-            args.check_out,
-            args.num_guests,
-            guest_profile_id=guest_profile_id,
-            engagement="availability_confirmed" if available else "availability_checked",
-        )
+    # After the availability check, not before: whether the exact dates
+    # came back available decides the temperature floor (availability
+    # discussed = warm, availability confirmed = hot -- see
+    # app/services/lead_temperature.py).
+    await lead_service.backfill_lead_from_engagement(
+        db,
+        host_user_id,
+        call_session_id,
+        property_.name,
+        args.check_in,
+        args.check_out,
+        args.num_guests,
+        guest_profile_id=guest_profile_id,
+        engagement="availability_confirmed" if available else "availability_checked",
+    )
 
     if on_checked is not None:
         on_checked(property_, available)
@@ -598,7 +645,7 @@ def _quote_from_terms(
     terms: "spacez_stay_bill.Terms",
     args: GetPricingArgs,
     on_priced: Callable[[Property, PriceBreakdown], None] | None,
-    host_user_id: uuid.UUID | None,
+    host_user_id: uuid.UUID,
     call_session_id: uuid.UUID | None,
 ) -> str:
     """SPACEZ ONLY. The full booking bill for a villa that has commercial terms: stay, extra guests, meals, GST,
@@ -687,6 +734,10 @@ def _quote_from_terms(
         discount_amount=0.0,
         total=float(bill.full_payable),
         per_night_avg=round(float(bill.stay_total) / nights, 2),
+        # The villa's own split payment (half now, half before check-in) is its advance and balance; a partner
+        # villa has no split.
+        advance=None if terms.partner else int(bill.split_now),
+        balance=None if terms.partner else int(bill.split_later),
         bill={
             **spacez_stay_bill.to_dict(bill),
             "partner": terms.partner,
@@ -721,10 +772,22 @@ def _quote_from_terms(
     return summary
 
 
+async def _host_advance_percent(db: AsyncSession, host_user_id: uuid.UUID) -> float | None:
+    """The host's advance percent on file (User.advance_payment_percent), or None. Never raises: a failed lookup
+    just means no advance is quoted."""
+    try:
+        host = await db.get(User, host_user_id)
+    except Exception:
+        logger.exception("advance percent lookup failed for host %s -- quoting no advance", host_user_id)
+        return None
+    value = getattr(host, "advance_payment_percent", None) if host is not None else None
+    return float(value) if value is not None else None
+
+
 async def handle_get_pricing(
     db: AsyncSession,
     args: GetPricingArgs,
-    host_user_id: uuid.UUID | None = None,
+    host_user_id: uuid.UUID,
     call_session_id: uuid.UUID | None = None,
     guest_profile_id: uuid.UUID | None = None,
     on_priced: Callable[[Property, PriceBreakdown], None] | None = None,
@@ -750,11 +813,16 @@ async def handle_get_pricing(
     window estimate from state.slots, passed straight through to
     pricing_engine.calculate_price as a cache-only probe -- see that
     function's own docstring. Only ever used when args.check_in is unset."""
-    property_ = await _get_property(db, args.property_id)
-    if property_ is None:
-        return ToolBusinessError(
-            "I couldn't find that property to price. Could you confirm which listing you're asking about?"
-        )
+    property_, denied = await _property_or_denial(
+        db,
+        args.property_id,
+        host_user_id,
+        call_session_id,
+        "get_pricing",
+        "I couldn't find that property to price. Could you confirm which listing you're asking about?",
+    )
+    if denied is not None:
+        return denied
 
     has_exact_dates = args.check_in is not None and args.check_out is not None
     if has_exact_dates and args.check_out <= args.check_in:
@@ -792,18 +860,17 @@ async def handle_get_pricing(
             "Would a longer stay work?"
         )
 
-    if host_user_id is not None:
-        await lead_service.backfill_lead_from_engagement(
-            db,
-            host_user_id,
-            call_session_id,
-            property_.name,
-            args.check_in,
-            args.check_out,
-            args.num_guests,
-            guest_profile_id=guest_profile_id,
-            engagement="pricing_requested",
-        )
+    await lead_service.backfill_lead_from_engagement(
+        db,
+        host_user_id,
+        call_session_id,
+        property_.name,
+        args.check_in,
+        args.check_out,
+        args.num_guests,
+        guest_profile_id=guest_profile_id,
+        engagement="pricing_requested",
+    )
 
     # SPACEZ ONLY: a villa with booking terms is priced by the full bill (spacez_stay_bill), not the flat rate.
     terms = spacez_pricing_terms.terms_for(property_)
@@ -868,6 +935,13 @@ async def handle_get_pricing(
     if breakdown.late_checkout_fee:
         summary += f". Late checkout is an extra ₹{breakdown.late_checkout_fee:,.0f}"
     summary += "."
+    # The host's advance and balance, worked out in code from the total -- never by the model. Only stated when
+    # the host has an advance percent on file.
+    breakdown.advance, breakdown.balance = quote_money.advance_and_balance(
+        breakdown.total, await _host_advance_percent(db, host_user_id)
+    )
+    if sentence := quote_money.advance_sentence(breakdown.advance, breakdown.balance):
+        summary += " " + sentence
     # Vague-timeline pricing: breakdown.is_estimate is only ever True when
     # this ran off nights-only (no exact check_in/check_out) AND no cached
     # live rate covered the guest's own loose window -- see
@@ -928,8 +1002,10 @@ async def handle_send_payment_link(
     their dates. The amount and dates come from `quote` -- what Mira herself
     recorded when she quoted -- never from anything the model passes in."""
     host = await db.get(User, host_user_id)
-    property_ = await _get_property(db, property_id)
-    if host is None or property_ is None or property_.user_id != host_user_id:
+    property_ = await _get_property(db, property_id, host_user_id)
+    if host is None or property_ is None:
+        if host is not None and await _note_if_foreign(db, property_id, host_user_id, call_session_id, "send_payment_link"):
+            return ToolBusinessError(property_scope.DENIED_PROPERTY_MESSAGE)
         return ToolBusinessError("I couldn't find that property. Which one is the guest booking?")
     if not billing_service.is_connected(host):
         return ToolBusinessError(
@@ -1139,11 +1215,18 @@ async def handle_get_payment_status(
 
 
 async def handle_dispatch_technician(
-    db: AsyncSession, args: DispatchTechnicianArgs, call_session_id: uuid.UUID | None
+    db: AsyncSession, args: DispatchTechnicianArgs, call_session_id: uuid.UUID | None, host_user_id: uuid.UUID
 ) -> str:
-    property_ = await _get_property(db, args.property_id)
-    if property_ is None:
-        return ToolBusinessError("I couldn't find that property to dispatch a technician for.")
+    property_, denied = await _property_or_denial(
+        db,
+        args.property_id,
+        host_user_id,
+        call_session_id,
+        "dispatch_technician",
+        "I couldn't find that property to dispatch a technician for.",
+    )
+    if denied is not None:
+        return denied
 
     # "general" covers non-maintenance in-stay asks (towels, housekeeping,
     # amenity requests) routed here instead of escalate_to_host -- "our
@@ -1340,9 +1423,16 @@ async def handle_send_whatsapp(
 async def handle_send_photos(
     db: AsyncSession, args: SendPhotosArgs, call_session_id: uuid.UUID | None, host_user_id: uuid.UUID
 ) -> str:
-    property_ = await _get_property(db, args.property_id)
-    if property_ is None:
-        return ToolBusinessError("I couldn't find that property to send photos for.")
+    property_, denied = await _property_or_denial(
+        db,
+        args.property_id,
+        host_user_id,
+        call_session_id,
+        "send_photos",
+        "I couldn't find that property to send photos for.",
+    )
+    if denied is not None:
+        return denied
     if not property_.photos:
         # The agent says it will flag this to the host, so something must
         # actually record it (it used to say so with nothing behind it).
@@ -1483,8 +1573,17 @@ async def handle_send_shortlist(
     ).all()
     by_id = {p.id: p for p in rows}
     properties = [by_id[i] for i in ids if i in by_id]
+    missing = [i for i in ids if i not in by_id]
+    foreign_ids = []
+    if missing:
+        # Only ids that exist but belong to ANOTHER host are a denial; the rest are stale ids.
+        foreign_ids = list((await db.scalars(select(Property.id).where(Property.id.in_(missing)))).all())
+        for foreign_id in foreign_ids:
+            await property_scope.record_property_denied(call_session_id, host_user_id, "send_property_list", foreign_id)
     if not properties:
-        return ToolBusinessError("I couldn't find those properties to send.")
+        return ToolBusinessError(
+            property_scope.DENIED_PROPERTY_MESSAGE if foreign_ids else "I couldn't find those properties to send."
+        )
     link = f"{settings.frontend_base_url}/p/list?ids=" + ",".join(str(p.id) for p in properties)
     listing = " ".join(
         f"{n}) {p.display_name or p.name}" + (f", {p.city}" if p.city else "") for n, p in enumerate(properties, start=1)
@@ -1549,7 +1648,11 @@ async def handle_escalate_to_host(
     escalation still goes through -- rather than failing the whole call, so
     a stale/bad id from the model never blocks a guest from reaching the
     host."""
-    property_ = await _get_property(db, args.property_id) if args.property_id else None
+    property_ = await _get_property(db, args.property_id, host_user_id) if args.property_id else None
+    if property_ is None and args.property_id:
+        # Another host's property is logged for the operator and left off -- the escalation itself still goes
+        # through, so a guest is never stopped from reaching the host over a wrong id.
+        await _note_if_foreign(db, args.property_id, host_user_id, call_session_id, "escalate_to_host")
     property_name = property_.name if property_ is not None else None
     subject_line = property_name or "your account"
 
@@ -1750,7 +1853,11 @@ async def handle_request_host_transfer(
     # number per group of properties: the call's own property, else the
     # one the guest settled on during a Lead Agent call.
     transfer_property_id = property_id or context_property_id
-    transfer_property = await db.get(Property, transfer_property_id) if transfer_property_id else None
+    transfer_property = (
+        await _get_property(db, str(transfer_property_id), host_user_id) if transfer_property_id else None
+    )
+    if transfer_property is None and transfer_property_id:
+        await _note_if_foreign(db, str(transfer_property_id), host_user_id, call_session_id, "request_host_transfer")
     destination_phone = (
         notification_preferences_service.host_transfer_phone(host_user, transfer_property)
         if host_user is not None
@@ -1911,7 +2018,7 @@ async def handle_lookup_booking(db: AsyncSession, args: LookupBookingArgs, host_
 async def handle_negotiate_rate(
     db: AsyncSession,
     args: NegotiateRateArgs,
-    host_user_id: uuid.UUID | None = None,
+    host_user_id: uuid.UUID,
     guest_profile_id: uuid.UUID | None = None,
     call_session_id: uuid.UUID | None = None,
     on_priced: Callable[[Property, NegotiationResult], None] | None = None,
@@ -1940,9 +2047,16 @@ async def handle_negotiate_rate(
 
     window_start (vague-timeline pricing): same cache-only probe as
     handle_get_pricing's own -- see that function's docstring."""
-    property_ = await _get_property(db, args.property_id)
-    if property_ is None:
-        return ToolBusinessError("I couldn't find that property to negotiate a rate for.")
+    property_, denied = await _property_or_denial(
+        db,
+        args.property_id,
+        host_user_id,
+        call_session_id,
+        "negotiate_rate",
+        "I couldn't find that property to negotiate a rate for.",
+    )
+    if denied is not None:
+        return denied
 
     has_exact_dates = args.check_in is not None and args.check_out is not None
     if has_exact_dates and args.check_out <= args.check_in:
@@ -1965,18 +2079,17 @@ async def handle_negotiate_rate(
             "coupon/offer/discount request as the reason (urgency medium)."
         )
 
-    if host_user_id is not None:
-        await lead_service.backfill_lead_from_engagement(
-            db,
-            host_user_id,
-            call_session_id,
-            property_.name,
-            args.check_in,
-            args.check_out,
-            args.num_guests,
-            guest_profile_id=guest_profile_id,
-            engagement="negotiation_initiated",
-        )
+    await lead_service.backfill_lead_from_engagement(
+        db,
+        host_user_id,
+        call_session_id,
+        property_.name,
+        args.check_in,
+        args.check_out,
+        args.num_guests,
+        guest_profile_id=guest_profile_id,
+        engagement="negotiation_initiated",
+    )
 
     result = await pricing_engine.negotiate_rate(
         db,
@@ -2006,6 +2119,13 @@ async def handle_negotiate_rate(
         )
         return ToolBusinessError(_PRICE_UNAVAILABLE_MESSAGE)
     message = result.message
+    # The advance and balance on the price just stated, worked out in code; nothing is added when the host has
+    # no advance on file.
+    result.advance, result.balance = quote_money.advance_and_balance(
+        result.counter_offer, await _host_advance_percent(db, host_user_id)
+    )
+    if sentence := quote_money.advance_sentence(result.advance, result.balance):
+        message += " " + sentence
     # Vague-timeline pricing: same caveat as handle_get_pricing's own --
     # result.is_estimate mirrors PriceBreakdown.is_estimate (nights-only,
     # no cached live rate covering the guest's loose window). Per user
@@ -2095,7 +2215,9 @@ async def handle_recommend_properties(
     )
 
 
-async def _resolve_property_names(db: AsyncSession, values: list[str]) -> list[str]:
+async def _resolve_property_names(
+    db: AsyncSession, values: list[str], host_user_id: uuid.UUID, call_session_id: uuid.UUID | None = None
+) -> list[str]:
     """properties_discussed is meant to be human-readable names for the
     dashboard's Leads page, but the model sometimes echoes the property_id
     it was given in its own tool-call instructions instead of the name --
@@ -2113,9 +2235,24 @@ async def _resolve_property_names(db: AsyncSession, values: list[str]) -> list[s
             continue
     if not ids:
         return values
-    properties = (await db.scalars(select(Property).where(Property.id.in_(ids)))).all()
+    properties = (
+        await db.scalars(select(Property).where(Property.id.in_(ids), Property.user_id == host_user_id))
+    ).all()
     names_by_id = {str(p.id): p.name for p in properties}
-    return [names_by_id.get(value, value) for value in values]
+    resolved: list[str] = []
+    for value in values:
+        if value in names_by_id:
+            resolved.append(names_by_id[value])
+            continue
+        try:
+            unknown = uuid.UUID(value)
+        except ValueError:
+            resolved.append(value)  # already a name
+            continue
+        # A property id this host does not own: never written to the lead (it would show another host's
+        # property, or a raw id). Logged for the operator if it is a real property of someone else.
+        await _note_if_foreign(db, str(unknown), host_user_id, call_session_id, "update_lead")
+    return resolved
 
 
 async def handle_update_lead(
@@ -2127,7 +2264,9 @@ async def handle_update_lead(
 ) -> str:
     updates = args.model_dump(exclude_unset=True)
     if updates.get("properties_discussed"):
-        updates["properties_discussed"] = await _resolve_property_names(db, updates["properties_discussed"])
+        updates["properties_discussed"] = await _resolve_property_names(
+            db, updates["properties_discussed"], host_user_id, call_session_id
+        )
     # nights/window_start/window_end have no matching Lead column -- popped
     # before **updates reaches upsert_lead, which blindly setattr()s every
     # key it's given (see UpdateLeadArgs.nights' own comment). Handled
@@ -2199,10 +2338,17 @@ async def handle_search_faq(
             property_id = uuid.UUID(args.property_id)
         except ValueError:
             property_id = None
+    requested_id = property_id
     property_id = property_id or default_property_id
 
-    property_ = await _get_property(db, str(property_id)) if property_id is not None else None
-    property_facts = await kb_retrieval.load_property_facts(db, property_) if property_ is not None else []
+    property_ = await _get_property(db, str(property_id), host_user_id) if property_id is not None else None
+    if property_ is None and property_id is not None:
+        foreign = await _note_if_foreign(db, str(property_id), host_user_id, call_session_id, "search_faq")
+        if foreign and requested_id is not None:
+            # The model named another host's property: no silent fallback to some other property's facts.
+            return ToolBusinessError(property_scope.DENIED_PROPERTY_MESSAGE)
+        property_id = None
+    property_facts = await kb_retrieval.load_property_facts(db, property_, host_user_id) if property_ is not None else []
     portfolio_facts = await kb_retrieval.load_portfolio_facts(db, host_user_id)
     vocabulary_extra = (
         " ".join(filter(None, [property_.name, property_.display_name, property_.spoken_name, property_.city]))

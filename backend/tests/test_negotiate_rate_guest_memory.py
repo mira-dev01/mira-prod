@@ -75,10 +75,10 @@ async def test_guest_profile_with_one_stay_does_not_trigger_repeat_guest_rule(te
         host_id=test_user.id,
         guest_profile_id=guest.id,
     )
-    # Real signal (not a repeat guest yet) wins -- falls through to default
-    # loyalty math, not the 8% repeat-guest rule.
-    expected_floor = round(result.asking_price * (1 - 10 / 100), 2)
-    assert result.counter_offer == expected_floor
+    # Real signal (not a repeat guest yet) wins -- the 8% repeat-guest rule
+    # does not apply, and there is no default discount in its place.
+    assert result.refused is True
+    assert result.counter_offer == result.asking_price
 
 
 async def test_no_guest_profile_id_falls_back_to_guest_loyalty_argument(test_property, test_user, db_session):
@@ -130,7 +130,7 @@ async def test_guest_profile_lookup_failure_falls_back_to_guest_loyalty(test_pro
     # Both the host-policy lookup AND the guest-memory lookup use db.get,
     # both monkeypatched to fail -- confirms neither failure cascades into
     # an error, and behavior falls all the way back to plain guest_loyalty
-    # math with no host policy applied either.
-    expected_floor = round(result.asking_price * (1 - 10 / 100), 2)
-    assert result.counter_offer == expected_floor
-    assert result.refused is False
+    # math -- a "new" guest, so the repeat-guest rule does not apply and no
+    # discount is invented.
+    assert result.counter_offer == result.asking_price
+    assert result.refused is True

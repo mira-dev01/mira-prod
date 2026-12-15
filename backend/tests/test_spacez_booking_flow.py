@@ -218,7 +218,8 @@ async def test_a_closed_link_releases_the_dates(db_session, booking):
 
     assert result.startswith("NOT PAID") and "been cancelled" in result and "no longer held" in result
     available = await tool_handlers.handle_check_calendar(
-        db_session, CheckCalendarArgs(property_id=str(booking.prop.id), check_in=_tue(), check_out=_tue() + timedelta(days=2))
+        db_session, CheckCalendarArgs(property_id=str(booking.prop.id), check_in=_tue(), check_out=_tue() + timedelta(days=2)),
+        host_user_id=booking.user.id,
     )
     assert "AVAILABLE" in available
 
@@ -438,11 +439,14 @@ async def test_a_calendar_outage_raises_so_the_tool_fails_safe(db_session, booki
     await sim.set_down("calendar", True)
     with pytest.raises(sim.SimulatedOutage):
         await tool_handlers.handle_check_calendar(
-            db_session, CheckCalendarArgs(property_id=str(booking.prop.id), check_in=_tue(), check_out=_tue() + timedelta(days=2))
+            db_session,
+            CheckCalendarArgs(property_id=str(booking.prop.id), check_in=_tue(), check_out=_tue() + timedelta(days=2)),
+            host_user_id=booking.user.id,
         )
     await sim.set_down("calendar", False)
     assert "AVAILABLE" in await tool_handlers.handle_check_calendar(
-        db_session, CheckCalendarArgs(property_id=str(booking.prop.id), check_in=_tue(), check_out=_tue() + timedelta(days=2))
+        db_session, CheckCalendarArgs(property_id=str(booking.prop.id), check_in=_tue(), check_out=_tue() + timedelta(days=2)),
+        host_user_id=booking.user.id,
     )
 
 

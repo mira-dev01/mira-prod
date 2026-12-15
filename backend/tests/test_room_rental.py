@@ -238,19 +238,19 @@ async def test_rooms_stay_is_checked_against_rooms(room_property, db_session):
     db_session.add(_booking(room_property, "rooms", 1))
     await db_session.commit()
     result = await tool_handlers.handle_check_calendar(
-        db_session, _calendar_args(room_property, stay_scope="rooms", rooms=2, num_guests=4)
+        db_session, _calendar_args(room_property, stay_scope="rooms", rooms=2, num_guests=4), host_user_id=room_property.user_id
     )
     assert "AVAILABLE" in result and "2 rooms" in result
 
 
 async def test_rooms_request_for_a_property_not_rented_by_the_room_is_declined(test_property, db_session):
-    result = await tool_handlers.handle_check_calendar(db_session, _calendar_args(test_property, stay_scope="rooms"))
+    result = await tool_handlers.handle_check_calendar(db_session, _calendar_args(test_property, stay_scope="rooms"), host_user_id=test_property.user_id)
     assert "only rented as the entire place" in result
 
 
 async def test_too_many_guests_for_the_rooms_asked_for(room_property, db_session):
     result = await tool_handlers.handle_check_calendar(
-        db_session, _calendar_args(room_property, stay_scope="rooms", rooms=1, num_guests=5)
+        db_session, _calendar_args(room_property, stay_scope="rooms", rooms=1, num_guests=5), host_user_id=room_property.user_id
     )
     assert "sleeps up to 2" in result or "up to 2 guests" in result
 
@@ -314,20 +314,20 @@ def _pricing_args(property_, **kw):
 
 async def test_room_stay_is_quoted_at_the_room_rate_times_rooms_and_nights(room_property, db_session):
     result = await tool_handlers.handle_get_pricing(
-        db_session, _pricing_args(room_property, stay_scope="rooms", rooms=2, num_guests=4)
+        db_session, _pricing_args(room_property, stay_scope="rooms", rooms=2, num_guests=4), host_user_id=room_property.user_id
     )
     assert "₹21,000 total for 3 night(s)" in result  # 3,500 x 2 rooms x 3 nights
     assert "2 rooms" in result
 
 
 async def test_entire_place_quote_is_unchanged_by_room_rental(room_property, db_session):
-    result = await tool_handlers.handle_get_pricing(db_session, _pricing_args(room_property, num_guests=8))
+    result = await tool_handlers.handle_get_pricing(db_session, _pricing_args(room_property, num_guests=8), host_user_id=room_property.user_id)
     assert "₹42,000 total for 3 night(s)" in result  # 14,000 x 3
     assert "room" not in result.lower()
 
 
 async def test_pricing_rooms_asked_of_a_whole_place_only_property(test_property, db_session):
-    result = await tool_handlers.handle_get_pricing(db_session, _pricing_args(test_property, stay_scope="rooms"))
+    result = await tool_handlers.handle_get_pricing(db_session, _pricing_args(test_property, stay_scope="rooms"), host_user_id=test_property.user_id)
     assert "only rented as the entire place" in result
 
 

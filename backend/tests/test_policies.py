@@ -85,7 +85,7 @@ async def test_the_agents_own_search_finds_the_policy(db_session):
         db_session, host, topic="cancellation", text="Free cancellation up to 7 days before check-in. After that the advance is not refunded."
     )
 
-    facts = await kb_retrieval.load_property_facts(db_session, prop)
+    facts = await kb_retrieval.load_property_facts(db_session, prop, prop.user_id)
     result = await kb_retrieval.search_facts("what is your cancellation policy", facts, [], "Sea View Goa")
 
     assert result.status == "found"
@@ -146,7 +146,7 @@ async def test_a_policy_added_without_a_resync_is_still_picked_up_on_the_next_re
     await db_session.commit()
     kb_retrieval.invalidate_fact_cache()
 
-    facts = await kb_retrieval.load_property_facts(db_session, prop)
+    facts = await kb_retrieval.load_property_facts(db_session, prop, prop.user_id)
 
     assert any("No smoking anywhere." in f.text for f in facts)
 
@@ -155,13 +155,13 @@ async def test_a_deleted_policy_is_not_spoken_even_if_the_resync_after_it_failed
     host = await _host(db_session)
     prop = await _property(db_session, host)
     policy = await policy_service.create_policy(db_session, host, topic="pets", text="Pets are not allowed.")
-    assert any("Pets are not allowed" in f.text for f in await kb_retrieval.load_property_facts(db_session, prop))
+    assert any("Pets are not allowed" in f.text for f in await kb_retrieval.load_property_facts(db_session, prop, prop.user_id))
 
     await db_session.delete(await db_session.get(Policy, policy.id))  # deleted, but the re-sync never ran
     await db_session.commit()
     kb_retrieval.invalidate_fact_cache()
 
-    facts = await kb_retrieval.load_property_facts(db_session, prop)
+    facts = await kb_retrieval.load_property_facts(db_session, prop, prop.user_id)
     assert not [f for f in facts if f.text.startswith("Policy (")]  # nothing removed is still on file
 
 
@@ -439,7 +439,7 @@ async def test_one_hosts_policies_never_reach_another_hosts_properties(db_sessio
     for row in await db_session.scalars(select(PropertyChunk).where(PropertyChunk.property_id == pb.id)):
         await db_session.delete(row)
     await db_session.commit()
-    facts = await kb_retrieval.load_property_facts(db_session, pb)
+    facts = await kb_retrieval.load_property_facts(db_session, pb, pb.user_id)
     policy_text = [f.text for f in facts if f.text.startswith("Policy (")]
     assert policy_text == ["Policy (Smoking & alcohol): No smoking."]
 

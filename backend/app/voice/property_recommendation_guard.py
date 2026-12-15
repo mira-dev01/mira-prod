@@ -132,6 +132,7 @@ from app.services.property.price_tiers import OVERVIEW_NAMES_PER_TIER
 from app.services.property.price_tiers import spoken_range as spoken_price_range
 from app.services.property.pitch_formatter import RecommendationResult
 from app.utils.spoken_dates import dates_in_ranges, spoken_range, unverified_dates
+from app.voice import money_text
 
 # Any tool whose result (or the system-prompt portfolio listing feeding it) can
 # carry a property_id into context -- arms the UUID-stripping half of this guard.
@@ -423,6 +424,15 @@ def _real_dates_stated(text: str, sentence: str, fact: dict) -> bool:
     return set(fact["conflicting_days"]).issubset(mentioned_days)
 
 
+def _readback_spoken(text: str, fact: dict) -> bool:
+    """Whether the reply states every amount and both dates of the readback sentence (digits or words)."""
+    spoken = money_text.amount_values(text)
+    for amount in fact["amounts"]:
+        if not any(abs(amount - value) <= 1.0 for value in spoken):
+            return False
+    return all(re.search(rf"\b{day}(?:st|nd|rd|th)?\b", text) for day in fact["days"])
+
+
 _FAQ_FIDELITY_FALLBACK = (
     "I don't have verified information about that on file. Let me check with the host so you get the "
     "correct details."
@@ -457,6 +467,8 @@ class PropertyRecommendationGuardProcessor(FrameProcessor):
         self._pending_payment_fact: dict | None = None
         self._pending_faq_fact: dict | None = None
         self._pending_recommendation_failed = False
+        # Readback before booking (app/voice/booking_readback.py): the exact sentence the agent must say next.
+        self._pending_readback_fact: dict | None = None
         self._buffering = False
         self._buffer: list[str] = []
 
@@ -523,6 +535,15 @@ class PropertyRecommendationGuardProcessor(FrameProcessor):
                 "requested": result["requested"],
                 "windows": list(result["windows"]),
             }
+        elif function_name == "booking_readback" and isinstance(result, dict):
+            self._pending_readback_fact = {
+                "sentence": result["sentence"],
+                "amounts": list(result.get("amounts", [])),
+                "days": list(result.get("days", [])),
+            }
+            # The booking tool that asked for this readback may not be one that arms this guard on its own
+            # (escalate_to_host): the reply to this result is checked either way.
+            self._armed_tool = "booking_readback"
         elif function_name == "search_faq" and isinstance(result, dict):
             if "amenities" in result:
                 self._pending_faq_fact = {
@@ -566,6 +587,8 @@ class PropertyRecommendationGuardProcessor(FrameProcessor):
             alternatives_fact = self._pending_alternatives_fact
             payment_fact = self._pending_payment_fact
             faq_fact = self._pending_faq_fact
+            readback_fact = self._pending_readback_fact
+            self._pending_readback_fact = None
             recommendation_failed = self._pending_recommendation_failed
             self._pending_recommendation_failed = False
             self._armed_tool = None
@@ -587,6 +610,10 @@ class PropertyRecommendationGuardProcessor(FrameProcessor):
                 if payment_fact is not None:
                     self._armed_tool = armed_tool
                     self._pending_payment_fact = payment_fact
+                if readback_fact is not None:
+                    # A silent tool call between the readback result and the spoken reply must not disarm the check.
+                    self._armed_tool = armed_tool
+                    self._pending_readback_fact = readback_fact
                 if alternatives_fact is not None:
                     # Same for the alternative dates: a silent tool call (update_lead)
                     # between check_calendar and the spoken reply must not disarm the check.
@@ -613,6 +640,12 @@ class PropertyRecommendationGuardProcessor(FrameProcessor):
             if stripped != text:
                 logger.warning("PropertyRecommendationGuardProcessor: stripped a leaked property_id from the reply")
             text = stripped
+
+            if readback_fact is not None and not _readback_spoken(text, readback_fact):
+                # The agent was told to say the booking readback exactly. If what it said leaves out an amount or a
+                # date, the guest would be confirming something they never heard: say the exact sentence instead.
+                logger.warning("PropertyRecommendationGuardProcessor: replacing reply -- the booking readback was not spoken exactly")
+                text = readback_fact["sentence"]
 
             if armed_tool in _PRICE_FIDELITY_TOOLS and price_fact:
                 if not _amount_present(text, price_fact["total"]):

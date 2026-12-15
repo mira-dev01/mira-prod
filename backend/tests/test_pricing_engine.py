@@ -169,8 +169,8 @@ async def test_nights_only_smart_pricing_property_with_window_miss_falls_back_to
 
 async def test_negotiate_rate_off_nights_only_estimate_still_negotiates(test_property, db_session):
     # Per product decision: negotiation is never blocked just because dates
-    # aren't final yet -- it still runs the host's normal discount policy
-    # against the nights-only estimate, and flags the result as an estimate
+    # aren't final yet -- it still runs the host's approved discount policy
+    # (here: none, so the standard price) against the nights-only estimate, and flags the result as an estimate
     # (only meaningful for a smart-pricing property -- see
     # test_nights_only_base_price_property_is_not_an_estimate above for why
     # a plain base-price property's nights-only quote is never "an estimate").
@@ -179,9 +179,12 @@ async def test_negotiate_rate_off_nights_only_estimate_still_negotiates(test_pro
     await db_session.commit()
 
     result = await negotiate_rate(db_session, test_property, None, None, None, nights=3)
-    assert result.accepted is True
+    # No approved rule -> no discount: the standard (estimate) price, refused, host offered.
+    assert result.accepted is False
+    assert result.refused is True
     assert result.is_estimate is True
     assert result.floor_price > 0
+    assert result.counter_offer == result.asking_price
 
 
 async def test_length_of_stay_discount_applied(test_property, db_session):

@@ -17,6 +17,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.utils import background
+from app.voice import money_text
 
 CHUNK_TYPES = ("overview", "amenities", "location", "house_rules", "reviews")
 
@@ -325,8 +326,18 @@ def build_fact_chunks(property_, faq_entries, policies=None) -> list[FactDraft]:
         if not key or key in seen:
             continue
         seen.add(key)
-        unique.append(draft)
+        unique.append(_tag_money(draft))
     return unique
+
+
+def _tag_money(draft: FactDraft) -> FactDraft:
+    """Marks a fact that states money -- a rupee amount, a percentage, or free / complimentary / included /
+    discount / offer / refund / fee / deposit / advance -- as meta["money"] = [the kinds]. search_faq returns such a
+    fact marked "state exactly", and a discount or offer fact is never spoken (kb_retrieval.render_kb_result)."""
+    kinds = money_text.money_kinds(draft.text)
+    if kinds:
+        draft.meta = {**(draft.meta or {}), "money": kinds}
+    return draft
 
 
 async def sync_property_facts(db: AsyncSession, property_) -> int:

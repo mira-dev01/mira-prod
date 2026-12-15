@@ -44,6 +44,7 @@ from app.models.property_chunk import PropertyChunk
 from app.services import embedding_service, policy_service
 from app.services.property.chunking import FACT_CHUNK_TYPE, build_fact_chunks
 from app.utils.dates import IST
+from app.voice import money_text
 
 KbStatus = Literal["found", "possible", "none"]
 
@@ -191,7 +192,9 @@ def _query_entities(query: str) -> list[str]:
 
 # --- fact loading -----------------------------------------------------------
 
-_fact_cache: dict[uuid.UUID, tuple[float, list[Fact]]] = {}
+# property id -> (expires, facts, owning host). The owner is stored so an entry is only ever served to the host who
+# owns the property: a lookup by any other host is a miss, never a hit.
+_fact_cache: dict[uuid.UUID, tuple[float, list[Fact], uuid.UUID]] = {}
 _lazy_sync_started: dict[uuid.UUID, float] = {}
 
 
@@ -248,15 +251,21 @@ async def _schedule_lazy_sync(property_id: uuid.UUID) -> None:
     background.spawn(_run())
 
 
-async def load_property_facts(db: AsyncSession, property_: Property) -> list[Fact]:
-    """The property's facts (cached ~60s). If none are persisted yet, or the
+async def load_property_facts(db: AsyncSession, property_: Property, host_user_id: uuid.UUID) -> list[Fact]:
+    """The property's facts (cached ~60s), for the host on the call and nobody else: a property that does not
+    belong to `host_user_id` returns no facts (and is logged), whatever is in the cache. If none are persisted yet, or the
     property / its FAQ rows were edited after they were built, the facts are
     rebuilt in memory right now from the live data (lexical-only until the
     background sync re-embeds them) -- so a property is never answered from a
     stale or missing fact set, and deploying this before backfilling every
     property can't regress anyone."""
+    if property_.user_id != host_user_id:
+        logger.warning(
+            "kb_facts_refused property_id={} owner={} requested_by={}", property_.id, property_.user_id, host_user_id
+        )
+        return []
     cached = _fact_cache.get(property_.id)
-    if cached is not None and cached[0] > time.monotonic():
+    if cached is not None and cached[0] > time.monotonic() and cached[2] == host_user_id:
         return cached[1]
 
     rows = list(
@@ -314,7 +323,7 @@ async def load_property_facts(db: AsyncSession, property_: Property) -> list[Fac
     else:
         facts = [_fact_from_row(row) for row in rows]
 
-    _fact_cache[property_.id] = (time.monotonic() + _FACT_CACHE_TTL_SECONDS, facts)
+    _fact_cache[property_.id] = (time.monotonic() + _FACT_CACHE_TTL_SECONDS, facts, property_.user_id)
     return facts
 
 
@@ -505,6 +514,26 @@ _POSSIBLE_HEADER = (
 )
 
 
+_MONEY_FACT_MARK = "[MONEY FACT -- state exactly as written: no rounding, no change, no adding up] "
+_DISCOUNT_FACT_WITHHELD = (
+    "[A discount or offer is mentioned in the host's notes here. Do NOT state it, or any figure from it: a discount "
+    "exists only if negotiate_rate returns one.]"
+)
+
+
+def fact_money_kinds(fact: "Fact") -> list[str]:
+    """The kinds of money a fact states: its stored tag, or read from its text when it predates tagging."""
+    tagged = (fact.meta or {}).get("money")
+    return list(tagged) if tagged else money_text.money_kinds(fact.text)
+
+
+def render_fact(fact: "Fact") -> str:
+    kinds = fact_money_kinds(fact)
+    if money_text.DISCOUNT_LIKE & set(kinds):
+        return _DISCOUNT_FACT_WITHHELD
+    return (_MONEY_FACT_MARK if kinds else "") + fact.text
+
+
 def render_kb_result(property_name: str, result: KbSearchResult, miss_line: str) -> str:
     if result.status == "none":
         text = (
@@ -514,7 +543,7 @@ def render_kb_result(property_name: str, result: KbSearchResult, miss_line: str)
         )
     else:
         header = (_FOUND_HEADER if result.status == "found" else _POSSIBLE_HEADER).format(name=property_name)
-        text = header + "\n" + "\n".join(f"{i}. {fact.text}" for i, fact in enumerate(result.facts, 1))
+        text = header + "\n" + "\n".join(f"{i}. {render_fact(fact)}" for i, fact in enumerate(result.facts, 1))
     if result.not_on_file_terms:
         terms = ", ".join(f'"{t}"' for t in result.not_on_file_terms)
         text += (

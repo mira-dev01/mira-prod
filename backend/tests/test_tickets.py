@@ -164,14 +164,14 @@ async def test_a_transfer_the_host_may_have_missed_leaves_a_ticket(db_session, t
 async def test_technician_requests_leave_a_ticket_in_every_case(db_session, test_user, test_property, test_call_session):
     args = DispatchTechnicianArgs(property_id=str(test_property.id), issue_type="plumbing", urgency="high")
 
-    await tool_handlers.handle_dispatch_technician(db_session, args, test_call_session.id)  # none on file
+    await tool_handlers.handle_dispatch_technician(db_session, args, test_call_session.id, host_user_id=test_property.user_id)  # none on file
     (no_tech,) = await _tickets(test_call_session.id)
     assert no_tech.kind == "technician" and "No plumbing technician" in no_tech.detail
 
     async with AsyncSessionLocal() as db:
         db.add(Technician(property_id=test_property.id, name="Ravi", phone="+911111111111", specialty="plumbing", rating=4.5))
         await db.commit()
-    await tool_handlers.handle_dispatch_technician(db_session, args, test_call_session.id)
+    await tool_handlers.handle_dispatch_technician(db_session, args, test_call_session.id, host_user_id=test_property.user_id)
     kinds = sorted(t.summary for t in await _tickets(test_call_session.id))
     assert len(kinds) == 2 and any("Ravi" in k for k in kinds)
 

@@ -200,7 +200,7 @@ async def test_check_calendar_lists_only_verified_alternatives(test_property, db
     heard = []
 
     result = await tool_handlers.handle_check_calendar(
-        db_session, args, on_alternatives=lambda p, ci, co, w: heard.append((ci, co, list(w)))
+        db_session, args, host_user_id=test_property.user_id, on_alternatives=lambda p, ci, co, w: heard.append((ci, co, list(w)))
     )
 
     assert "NOT available" in result
@@ -215,7 +215,7 @@ async def test_check_calendar_says_so_when_there_are_no_alternatives(test_proper
     args = CheckCalendarArgs(property_id=str(test_property.id), check_in=_d(21), check_out=_d(23))
     heard = []
 
-    result = await tool_handlers.handle_check_calendar(db_session, args, on_alternatives=lambda *a: heard.append(a))
+    result = await tool_handlers.handle_check_calendar(db_session, args, host_user_id=test_property.user_id, on_alternatives=lambda *a: heard.append(a))
 
     assert "Do NOT suggest any dates" in result
     assert heard[0][3] == []
@@ -225,7 +225,7 @@ async def test_check_calendar_does_not_offer_alternatives_when_the_dates_are_fre
     args = CheckCalendarArgs(property_id=str(test_property.id), check_in=_d(21), check_out=_d(23))
     heard = []
 
-    result = await tool_handlers.handle_check_calendar(db_session, args, on_alternatives=lambda *a: heard.append(a))
+    result = await tool_handlers.handle_check_calendar(db_session, args, host_user_id=test_property.user_id, on_alternatives=lambda *a: heard.append(a))
 
     assert "AVAILABLE" in result and "NOT" not in result
     assert heard == []
@@ -240,7 +240,7 @@ async def test_a_failed_search_leaves_no_dates_to_offer(test_property, db_sessio
     monkeypatch.setattr(calendar_service, "closest_open_windows", boom)
     args = CheckCalendarArgs(property_id=str(test_property.id), check_in=_d(21), check_out=_d(23))
 
-    result = await tool_handlers.handle_check_calendar(db_session, args)
+    result = await tool_handlers.handle_check_calendar(db_session, args, host_user_id=test_property.user_id)
 
     assert "NO dates to offer" in result
 
@@ -255,7 +255,7 @@ async def test_a_saturday_only_window_is_not_offered_when_the_saturday_rule_is_o
     args = CheckCalendarArgs(property_id=str(test_property.id), check_in=_d(offset - 1), check_out=_d(offset))
     heard = []
 
-    await tool_handlers.handle_check_calendar(db_session, args, on_alternatives=lambda p, ci, co, w: heard.append(w))
+    await tool_handlers.handle_check_calendar(db_session, args, host_user_id=test_property.user_id, on_alternatives=lambda p, ci, co, w: heard.append(w))
 
     for w in heard[0]:
         nights = [w.check_in + timedelta(days=i) for i in range((w.check_out - w.check_in).days)]

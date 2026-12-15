@@ -73,6 +73,11 @@ class PriceBreakdown:
     # SPACEZ ONLY: the line-by-line bill (spacez_stay_bill.to_dict) when the property has full booking terms. Then `total`
     # is what the guest PAYS in full (total reservation + GST + pickup), the one number to say aloud.
     bill: dict | None = None
+    # The host's advance and the balance on `total`, in whole rupees, worked out in code
+    # (app/services/quote_money.py) from the host's advance_payment_percent -- or, for a Spacez villa, taken from
+    # its bill's split payment. None = the host defines no advance, so none is ever spoken.
+    advance: int | None = None
+    balance: int | None = None
 
 
 async def _approved_negotiation_rules(db: AsyncSession, host_id: uuid.UUID | None) -> list[NegotiationRule]:
@@ -720,6 +725,9 @@ class NegotiationResult:
     is_estimate: bool = False
     # Mirrors PriceBreakdown.live_rate_unavailable (see there).
     live_rate_unavailable: bool = False
+    # Advance and balance on counter_offer (see PriceBreakdown.advance); set by the tool handler, which has the host.
+    advance: int | None = None
+    balance: int | None = None
 
 
 @dataclass
@@ -962,11 +970,13 @@ async def negotiate_rate(
         discount_percent = trigger_decision.percent
         discount_percent_source = trigger_decision
     else:
-        # No approved rule resolved: the flat default only. A loyalty bonus
-        # is never added here -- returning guests get a loyalty discount if
-        # and only if the host's policy has a discount_repeat_guest rule
-        # (resolved above), never from the LLM's guest_loyalty alone.
-        discount_percent = 10.0
+        # No approved rule applies to this guest: NO discount. There is no
+        # flat default -- a discount is only ever one the host approved (a
+        # NegotiationRule above, or a property pricing rule below). A
+        # loyalty bonus is never added either: returning guests get a loyalty
+        # discount if and only if the host's policy has a discount_repeat_guest
+        # rule (resolved above), never from the LLM's guest_loyalty alone.
+        discount_percent = 0.0
         discount_percent_source = None
 
     # A rule_type="custom" NegotiationRule is a host-authored, per-property
@@ -1006,6 +1016,29 @@ async def negotiate_rate(
         custom_ceiling = max(custom_ceiling, custom.percent)
 
     max_discount_percent = min(custom_ceiling, discount_percent)
+
+    if max_discount_percent <= 0:
+        # Money rule: nothing the host has approved authorizes a discount for
+        # this guest, so the only number that may be spoken is the standard
+        # price on file -- whether the guest named a number or not. Nobody is
+        # ever charged more than it, so a higher offer is accepted at it.
+        accepted = guest_offer is not None and guest_offer >= asking_price
+        return NegotiationResult(
+            accepted=accepted,
+            counter_offer=asking_price,
+            asking_price=asking_price,
+            floor_price=asking_price,
+            refused=not accepted,
+            is_estimate=breakdown.is_estimate,
+            live_rate_unavailable=breakdown.live_rate_unavailable,
+            message=(
+                f"Great -- ₹{asking_price:,.0f} total for {breakdown.nights} nights at {property_.name} works."
+                if accepted
+                else f"I only have ₹{asking_price:,.0f} on file for {breakdown.nights} nights at "
+                f"{property_.name}. Would you like me to connect you with the host?"
+            ),
+        )
+
     floor_price = round(asking_price * (1 - max_discount_percent / 100), 2)
 
     # Phase 4D Decision-contract fields: winning_decision is whichever

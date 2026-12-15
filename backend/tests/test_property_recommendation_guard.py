@@ -1023,3 +1023,38 @@ async def test_a_merged_sentence_with_one_shared_capacity_is_not_flagged():
     down_frames, _ = await run_test(guard, frames_to_send=[_call_started("recommend_properties")] + _response(reply))
 
     assert "".join(f.text for f in down_frames if isinstance(f, LLMTextFrame)) == reply
+
+
+# --- readback before booking: the agent must say the sentence exactly ---------
+
+_READBACK = {
+    "sentence": "Just to confirm: Sunrise Villa, check-in 20 December, check-out 23 December, 3 nights, 4 guests, "
+    "total ₹27,000. Is that correct?",
+    "amounts": [27000.0],
+    "days": [20, 23],
+}
+
+
+@pytest.mark.asyncio
+async def test_a_readback_spoken_with_its_amounts_and_dates_passes_through():
+    guard = PropertyRecommendationGuardProcessor()
+    guard.record_tool_result("booking_readback", _READBACK)
+    reply = "Just to confirm, Sunrise Villa from 20 December to 23 December, three nights for 4 guests, ₹27,000 in total. Is that correct?"
+    down_frames, _ = await run_test(guard, frames_to_send=_response(reply))
+    assert "".join(f.text for f in down_frames if isinstance(f, LLMTextFrame)) == reply
+
+
+@pytest.mark.asyncio
+async def test_a_readback_that_leaves_out_or_changes_the_amount_is_replaced_with_the_exact_sentence():
+    guard = PropertyRecommendationGuardProcessor()
+    guard.record_tool_result("booking_readback", _READBACK)
+    down_frames, _ = await run_test(guard, frames_to_send=_response("So that is Sunrise Villa for 20 to 23 December, about ₹25,000. Right?"))
+    assert "".join(f.text for f in down_frames if isinstance(f, LLMTextFrame)) == _READBACK["sentence"]
+
+
+@pytest.mark.asyncio
+async def test_a_readback_that_leaves_out_a_date_is_replaced_with_the_exact_sentence():
+    guard = PropertyRecommendationGuardProcessor()
+    guard.record_tool_result("booking_readback", _READBACK)
+    down_frames, _ = await run_test(guard, frames_to_send=_response("Sunrise Villa, ₹27,000 in total. Is that correct?"))
+    assert "".join(f.text for f in down_frames if isinstance(f, LLMTextFrame)) == _READBACK["sentence"]

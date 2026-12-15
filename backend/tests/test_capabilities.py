@@ -307,7 +307,7 @@ async def test_dispatch_disabled_flags_host_without_naming_technician(test_prope
     await db_session.commit()
 
     args = DispatchTechnicianArgs(property_id=str(test_property.id), issue_type="plumbing", urgency="high")
-    result = await tool_handlers.handle_dispatch_technician(db_session, args, call_session_id=None)
+    result = await tool_handlers.handle_dispatch_technician(db_session, args, call_session_id=None, host_user_id=test_property.user_id)
     assert "Plumber Joe" not in result
     assert "flagged" in result.lower()
 

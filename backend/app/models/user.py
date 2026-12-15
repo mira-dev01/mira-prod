@@ -150,6 +150,10 @@ class User(UUIDPkMixin, TimestampMixin, Base):
     discount_policy_text: Mapped[str | None] = mapped_column(Text)
     negotiation_allowed: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     max_discount_percent_override: Mapped[float | None] = mapped_column(Numeric(5, 2))
+    # The share of a stay's total the host takes up front as an advance (e.g. 30 = 30%); the rest is the
+    # balance. None = the host has no advance on file, so the agent never mentions one. The rupee advance
+    # and balance are worked out in code (app/services/quote_money.py), never by the model.
+    advance_payment_percent: Mapped[float | None] = mapped_column(Numeric(5, 2))
     allow_pets: Mapped[bool | None] = mapped_column(Boolean)
     allow_early_checkin: Mapped[bool | None] = mapped_column(Boolean)
 

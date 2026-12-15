@@ -11,6 +11,7 @@ from sqlalchemy import select
 from app.models.booking import Booking
 from app.models.call_session import CallSession
 from app.models.lead import Lead
+from app.models.negotiation_rule import NegotiationRule
 from app.models.price_event import PriceEvent
 from app.schemas.tool import GetPricingArgs, NegotiateRateArgs
 from app.services import booking_reconciliation_service, lead_service, price_event_service, tool_handlers
@@ -77,6 +78,10 @@ async def _conversation(db, user, property_, *, phone=GUEST_PHONE, accept=True, 
     )
     await price_event_service.drain_pending_writes()
     if negotiate:
+        # Nothing is negotiable unless the host approved a rule: this host allows up to 10% when a guest asks.
+        if not await db.scalar(select(NegotiationRule).where(NegotiationRule.host_id == user.id)):
+            db.add(NegotiationRule(host_id=user.id, rule_type="discount_guest_requests", discount_percent=10, status="approved"))
+            await db.commit()
         quote = await db.scalar(select(PriceEvent).where(PriceEvent.call_session_id == call.id))
         offer = round(float(quote.price) * (0.95 if accept else 0.5))
         await tool_handlers.handle_negotiate_rate(

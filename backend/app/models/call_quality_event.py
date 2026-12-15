@@ -17,7 +17,20 @@ AUDIO_INPUT_TELEMETRY_RULE = "audio_input_telemetry"
 CALL_METRICS_RULE = "call_metrics"
 # Per-call scorecard (app/services/call_scorecard.py): what went wrong on this call, if anything.
 CALL_SCORECARD_RULE = "call_scorecard"
-INTERNAL_TELEMETRY_RULES = frozenset({AUDIO_INPUT_TELEMETRY_RULE, CALL_METRICS_RULE, CALL_SCORECARD_RULE})
+# Tenant-isolation events (app/services/property_scope.py): a tool was handed another host's property, or the
+# agent's spoken reply named one. Operator-only: the payload names a property the host does not own, so it
+# must never reach a host-facing analytics query.
+PROPERTY_ACCESS_DENIED_RULE = "property_access_denied"
+PROPERTY_SCOPE_LEAK_RULE = "property_scope_leak"
+INTERNAL_TELEMETRY_RULES = frozenset(
+    {
+        AUDIO_INPUT_TELEMETRY_RULE,
+        CALL_METRICS_RULE,
+        CALL_SCORECARD_RULE,
+        PROPERTY_ACCESS_DENIED_RULE,
+        PROPERTY_SCOPE_LEAK_RULE,
+    }
+)
 
 
 class CallQualityEvent(UUIDPkMixin, TimestampMixin, Base):

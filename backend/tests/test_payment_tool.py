@@ -22,6 +22,7 @@ from app.models.ticket import Ticket
 from app.models.user import User
 from app.prompts.system_prompt import build_lead_system_prompt, build_system_prompt
 from app.services import billing_service, payment_service
+from app.voice import booking_readback
 from app.voice.conversation_state import ConversationState
 from app.voice.tools import build_voice_tools
 
@@ -86,13 +87,25 @@ async def _connect(user_id) -> None:
         await billing_service.connect_razorpay(db, user, "rzp_test_AbCdEf123456", "s3cretS3cretS3cret")
 
 
-def _tools(state, user_id, session_id, property_id=None, payments=True):
-    return {
+def _tools(state, user_id, session_id, property_id=None, payments=True, readback_confirmed=True):
+    """The call's tools. These tests are about the payment itself, so by default the guest has already said yes to
+    the readback of whatever quote is on file (the readback gate has its own tests, below)."""
+    tools = {
         t.__name__: t
         for t in build_voice_tools(
             call_session_id=session_id, property_id=property_id, host_user_id=user_id, conversation_state=state, payments_enabled=payments
         )
     }
+    send = tools.get("send_payment_link")
+    if send is not None and readback_confirmed:
+
+        async def send_after_readback(params, **kwargs):
+            state.readback.confirmed_fingerprint = booking_readback.quote_fingerprint(state.quoted_price)
+            return await send(params, **kwargs)
+
+        send_after_readback.__name__ = "send_payment_link"
+        tools["send_payment_link"] = send_after_readback
+    return tools
 
 
 def _ready(state):
@@ -431,3 +444,108 @@ async def test_the_billing_screen_says_when_the_capability_is_off(client, test_u
     await _capability(db_session, test_user, enabled=False)
     body = (await client.get("/api/v1/billing", headers=headers)).json()
     assert body["capability_enabled"] is False and body["razorpay"]["connected"] is True
+
+
+# ── readback before booking ───────────────────────────────────────────────
+
+
+class _GuestParams(_Params):
+    """What the tool sees on a live call: the guest's latest words are in the conversation context."""
+
+    def __init__(self, guest_says: str | None = None):
+        super().__init__()
+        messages = [{"role": "user", "content": guest_says}] if guest_says else []
+        self.context = type("Ctx", (), {"get_messages": lambda self_: messages})()
+
+
+async def _booking_ready(test_user, test_property, test_call_session):
+    await _connect(test_user.id)
+    state = ConversationState()
+    _ready(state)
+    tools = _tools(state, test_user.id, test_call_session.id, test_property.id, readback_confirmed=False)
+    await _quote(tools, state, test_property)
+    return state, tools
+
+
+async def test_the_link_is_refused_until_the_booking_has_been_read_back(
+    test_user, test_property, test_call_session, razorpay, whatsapp
+):
+    state, tools = await _booking_ready(test_user, test_property, test_call_session)
+
+    first = _GuestParams("yes book it")
+    await tools["send_payment_link"](first, property_id=str(test_property.id))
+
+    sentence = booking_readback.build_readback(state.quoted_price)
+    assert first.envelope["status"] == "needs_clarification"
+    assert sentence in first.result and "EXACTLY" in first.result
+    assert razorpay.links == {} and whatsapp == []
+
+
+async def test_readback_then_yes_sends_the_link(test_user, test_property, test_call_session, razorpay, whatsapp):
+    state, tools = await _booking_ready(test_user, test_property, test_call_session)
+    await tools["send_payment_link"](_GuestParams("book it"), property_id=str(test_property.id))
+
+    state.advance_turn()  # the guest answers
+    sent = _GuestParams("haan ji")
+    await tools["send_payment_link"](sent, property_id=str(test_property.id))
+
+    assert sent.envelope["status"] == "ok", sent.result
+    assert razorpay.links["plink_0001"]["amount"] == round(state.quoted_price["total"] * 100)
+
+
+async def test_readback_then_no_sends_nothing(test_user, test_property, test_call_session, razorpay, whatsapp):
+    state, tools = await _booking_ready(test_user, test_property, test_call_session)
+    await tools["send_payment_link"](_GuestParams("book it"), property_id=str(test_property.id))
+
+    state.advance_turn()
+    refused = _GuestParams("no, the dates are wrong")
+    await tools["send_payment_link"](refused, property_id=str(test_property.id))
+
+    assert refused.envelope["status"] == "needs_clarification" and "get_pricing" in refused.result
+    assert razorpay.links == {} and whatsapp == []
+
+
+async def test_a_yes_does_not_cover_a_quote_that_changed_after_the_readback(
+    test_user, test_property, test_call_session, razorpay, whatsapp
+):
+    state, tools = await _booking_ready(test_user, test_property, test_call_session)
+    await tools["send_payment_link"](_GuestParams("book it"), property_id=str(test_property.id))
+
+    # The guest says yes, but the quote is re-done for different dates before the link is sent.
+    state.advance_turn()
+    longer = CHECK_OUT + timedelta(days=1)
+    await tools["get_pricing"](
+        _Params(), property_id=str(test_property.id), check_in=CHECK_IN.isoformat(), check_out=longer.isoformat(), num_guests=2
+    )
+    changed = _GuestParams("yes")
+    await tools["send_payment_link"](changed, property_id=str(test_property.id))
+
+    assert changed.envelope["status"] == "needs_clarification"
+    assert f"{longer.day} {longer.strftime('%B')}" in changed.result  # a fresh readback of the new quote
+    assert razorpay.links == {} and whatsapp == []
+
+
+async def test_a_booking_request_to_the_host_needs_the_same_readback(test_user, test_property, test_call_session):
+    state = ConversationState()
+    tools = _tools(state, test_user.id, test_call_session.id, test_property.id, readback_confirmed=False)
+    await _quote(tools, state, test_property)
+    args = dict(reason="Guest wants to book", urgency="medium", property_id=str(test_property.id), is_booking_request=True)
+
+    first = _GuestParams("please book")
+    await tools["escalate_to_host"](first, **args)
+    assert first.envelope["status"] == "needs_clarification" and booking_readback.build_readback(state.quoted_price) in first.result
+    assert not state.escalated
+
+    state.advance_turn()
+    confirmed = _GuestParams("yes")
+    await tools["escalate_to_host"](confirmed, **args)
+    assert confirmed.envelope["status"] != "needs_clarification" and state.escalated
+
+
+async def test_an_ordinary_escalation_is_never_held_for_a_readback(test_user, test_property, test_call_session):
+    state = ConversationState()
+    tools = _tools(state, test_user.id, test_call_session.id, test_property.id, readback_confirmed=False)
+    await _quote(tools, state, test_property)
+    params = _GuestParams("the AC is broken")
+    await tools["escalate_to_host"](params, reason="AC broken", urgency="high", property_id=str(test_property.id))
+    assert params.envelope["status"] != "needs_clarification" and state.escalated

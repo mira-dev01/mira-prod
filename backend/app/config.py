@@ -641,12 +641,19 @@ class Settings(BaseSettings):
     # embedding key (the golden set lives in tests/kb_golden_set.py); they
     # cannot be validated without one.
     #
-    # kb_guard_mode: "off" = guard not installed; "shadow" = detects and logs
+    # kb_guard_mode: "off" = only the money class runs (it is never optional: a spoken amount, percentage or
+    # free/discount/refund claim must match a tool result or a money fact on file); "shadow" = detects and logs
     # (kb_guard_would_block) but never changes what is spoken; "enforce" =
     # replaces an unsupported sentence with the not-on-file line and logs a
     # gap. Default shadow: run it on real calls for a week, review the
     # kb_guard_would_block lines for false positives, then switch to enforce.
     kb_guard_mode: str = "shadow"
+
+    # property_scope_guard_mode (app/voice/property_scope_guard.py): the agent may only pitch the property names of
+    # the host on the call. "enforce" = a sentence naming another host's property is not spoken (the guest hears a
+    # neutral line) and an operator-only property_scope_leak event is written; "shadow" = records only; "off" =
+    # nothing. Raw ids are never spoken in enforce/shadow.
+    property_scope_guard_mode: str = "enforce"
 
     # Engineering kill-switches for the conversational-building work (docs/conversational-building.md, T3.3).
     # Both default ON and are deliberately NOT host-visible settings (R3: warmth is a product default).
