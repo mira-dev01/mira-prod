@@ -28,7 +28,7 @@ from app.services.amenity_taxonomy import NOTABLE_AMENITY_TAGS
 from app.services.call_service import BROWSER_TEST_CALLER_NUMBER
 from app.schemas.agent_config import AgentConfig
 from app.prompts import greetings, spacez_prompt
-from app.services import agent_config_service, notification_preferences_service, stay_scope
+from app.services import account_profiles, agent_config_service, notification_preferences_service, stay_scope
 from app.services import guest_facts
 from app.services.guest_booking_service import REPEAT_GUEST_MIN_COMPLETED_STAYS, BookingMatch, CompletedStays
 from app.services.relationship_service import Relationship, Stage, build_relationship
@@ -986,14 +986,16 @@ def build_system_prompt(
     sections = [GUEST_SUPPORT_INSTRUCTIONS, _today_anchor()]
     sections.extend(_persona_and_escalation_sections(host))
 
+    profile = account_profiles.profile_for(host)
     sections.append(
         f"\nCurrent property:\n"
         f"- property_id: {property_.id}\n"
         f"- name: {property_.display_name or property_.name}\n"
         f"- city: {property_.city or 'unknown'}\n"
         f"- check-in time: {property_.check_in_time}, check-out time: {property_.check_out_time}\n"
-        f"- max guests: {property_.max_guests}\n"
-        f"- base nightly rate: ₹{float(property_.base_price):,.0f}"
+        + (f"- max guests: {property_.max_guests}\n" if profile.speaks_max_guests else "")
+        + f"- base nightly rate: ₹{float(property_.base_price):,.0f}"
+        + (f" {profile.quote_note}" if profile.quote_note else "")
     )
     if stay_options := _stay_options_section(property_):
         sections.append(stay_options + "\n" + STAY_OPTIONS_RULES)
@@ -1013,6 +1015,9 @@ def build_system_prompt(
     # Spacez only (empty for any other property): how to quote, coupons, early check-in / late check-out.
     if spacez_text := spacez_prompt.spacez_section([property_]):
         sections.append(spacez_text)
+    # HOTEL PROFILE only (empty for every other host): the hotel's rules, in place of "property" wording.
+    if hotel_text := account_profiles.prompt_section(host):
+        sections.append(hotel_text)
     caller_phone_section = _caller_phone_section(caller_phone)
     if caller_phone_section:
         sections.append(caller_phone_section)
@@ -1724,28 +1729,42 @@ def build_lead_system_prompt(
         # or search_faq first, same as it already does for anything else it
         # doesn't have verified info on.
         lines = []
+        profile = account_profiles.profile_for(user)
         # Sorted so the same host always produces the same prompt text: the database returns rows in no
         # promised order, and a reordered listing would break the provider's prompt cache for nothing.
         for property_ in sorted(properties, key=lambda p: ((p.city or "").lower(), (p.display_name or p.name).lower(), str(p.id))):
             place = f"{property_.locality}, " if property_.locality else ""
+            if profile.id == account_profiles.HOTEL:
+                # HOTEL PROFILE: a room type of one hotel -- no place, no "sleeps N" until occupancy is confirmed.
+                lines.append(
+                    f"- {property_.display_name or property_.name} (property_id: {property_.id}) -- "
+                    f"₹{float(property_.base_price):,.0f}/night {profile.quote_note}"
+                )
+                continue
             lines.append(
                 f"- {property_.display_name or property_.name} (property_id: {property_.id}) -- "
                 f"{place}{property_.city or 'unknown city'}, ₹{float(property_.base_price):,.0f}/night, "
                 f"sleeps {property_.max_guests}"
                 + (" (entire place; also rentable by the room)" if stay_scope.offers_rooms(property_) else "")
             )
-        sections.append("\nProperty portfolio:\n" + "\n".join(lines))
-        if any(stay_scope.offers_rooms(p) for p in properties):
-            sections.append(STAY_OPTIONS_RULES)
-        locations_section = _locations_section(properties)
-        if locations_section:
-            sections.append(locations_section)
-        gathering_section = _gathering_section(has_party_rules)
-        if gathering_section:
-            sections.append(gathering_section)
+        if profile.id == account_profiles.HOTEL:
+            sections.append("\nRoom types:\n" + "\n".join(lines))
+        else:
+            sections.append("\nProperty portfolio:\n" + "\n".join(lines))
+            if any(stay_scope.offers_rooms(p) for p in properties):
+                sections.append(STAY_OPTIONS_RULES)
+            locations_section = _locations_section(properties)
+            if locations_section:
+                sections.append(locations_section)
+            gathering_section = _gathering_section(has_party_rules)
+            if gathering_section:
+                sections.append(gathering_section)
         # Spacez only (empty unless the host has a villa with booking terms).
         if spacez_text := spacez_prompt.spacez_section(properties):
             sections.append(spacez_text)
+        # HOTEL PROFILE only (empty for every other host): one hotel, room types, rates excluding tax.
+        if hotel_text := account_profiles.prompt_section(user):
+            sections.append(hotel_text)
     else:
         sections.append("\nNo properties are configured in the portfolio yet -- escalate any enquiry to the host.")
 

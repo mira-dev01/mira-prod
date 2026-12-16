@@ -43,6 +43,7 @@ from app.schemas.tool import (
 )
 from app.database import AsyncSessionLocal
 from app.services import (
+    account_profiles,
     billing_service,
     spacez_booking_confirmation,
     calendar_service,
@@ -920,6 +921,9 @@ async def handle_get_pricing(
         f"For {subject}, that's ₹{breakdown.per_night_avg:,.0f} per night, "
         f"₹{breakdown.total:,.0f} total for {breakdown.nights} night(s)"
     )
+    # HOTEL PROFILE only (the note is "" for every other host): rates exclude tax, and the guest hears so.
+    if quote_note := (await account_profiles.profile_for_user_id(db, host_user_id)).quote_note:
+        summary += f", {quote_note}"
     if breakdown.discount_amount:
         summary += (
             f", including a {breakdown.discount_percent:.0f}% discount of ₹{breakdown.discount_amount:,.0f} "
@@ -1265,6 +1269,9 @@ async def handle_dispatch_technician(
         return f"I've flagged this to the host as {args.urgency} priority so they can arrange it directly."
 
     technician = await technician_service.find_technician(db, property_.id, args.issue_type)
+    # HOTEL PROFILE only: a call is rarely tied to one room type, so any caretaker the hotel has will do.
+    if technician is None and (await account_profiles.profile_for_user_id(db, property_.user_id)).hotel_wide_caretaker:
+        technician = await technician_service.find_hotel_technician(db, property_.user_id, args.issue_type)
 
     if technician is None:
         notification = await notification_service.create_notification(
@@ -2119,6 +2126,9 @@ async def handle_negotiate_rate(
         )
         return ToolBusinessError(_PRICE_UNAVAILABLE_MESSAGE)
     message = result.message
+    # HOTEL PROFILE only (the note is "" for every other host): a rate the guest hears is always "excluding tax".
+    if quote_note := (await account_profiles.profile_for_user_id(db, host_user_id)).quote_note:
+        message = f"{message.rstrip()} Rates are quoted {quote_note}."
     # The advance and balance on the price just stated, worked out in code; nothing is added when the host has
     # no advance on file.
     result.advance, result.balance = quote_money.advance_and_balance(
@@ -2350,6 +2360,10 @@ async def handle_search_faq(
         property_id = None
     property_facts = await kb_retrieval.load_property_facts(db, property_, host_user_id) if property_ is not None else []
     portfolio_facts = await kb_retrieval.load_portfolio_facts(db, host_user_id)
+    is_hotel = (await account_profiles.profile_for_user_id(db, host_user_id)).id == account_profiles.HOTEL
+    if is_hotel and property_ is None:
+        # HOTEL PROFILE only: the hotel's own policies apply with no room type chosen yet.
+        portfolio_facts = portfolio_facts + await kb_retrieval.load_hotel_policy_facts(db, host_user_id)
     vocabulary_extra = (
         " ".join(filter(None, [property_.name, property_.display_name, property_.spoken_name, property_.city]))
         if property_ is not None
@@ -2381,9 +2395,13 @@ async def handle_search_faq(
             await db.rollback()
             logger.exception("Failed to log a knowledge-base gap for query=%r", args.query[:80])
 
-    name = (property_.display_name or property_.name) if property_ is not None else "this host's properties"
+    name = (
+        (property_.display_name or property_.name)
+        if property_ is not None
+        else ("the hotel" if is_hotel else "this host's properties")
+    )
     text = kb_retrieval.render_kb_result(name, result, KB_MISS_LINE)
-    if property_ is None and result.status != "found":
+    if property_ is None and result.status != "found" and not is_hotel:
         text += (
             " No specific property is selected for this question: if the guest is asking about a particular "
             "property, ask which one before answering."

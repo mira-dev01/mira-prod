@@ -183,7 +183,7 @@ def _faq_facts(question: str, answer: str, source_ref: str) -> list[FactDraft]:
     ]
 
 
-def build_fact_chunks(property_, faq_entries, policies=None) -> list[FactDraft]:
+def build_fact_chunks(property_, faq_entries, policies=None, *, speak_max_guests: bool = True) -> list[FactDraft]:
     """Every knowledge-base fact for one property, de-duplicated. faq_entries
     is the property's VERIFIED FaqEntry rows (any object with .id/.question/
     .answer); the legacy inline Property.faq JSON is folded in too. `policies`
@@ -244,7 +244,9 @@ def build_fact_chunks(property_, faq_entries, policies=None) -> list[FactDraft]:
                 "check_times",
             )
         )
-    if property_.max_guests:
+    # speak_max_guests is False for a HOTEL profile host (account_profiles): max_guests is only a model default
+    # until the occupancy of each room type is confirmed, so it is not said.
+    if property_.max_guests and speak_max_guests:
         drafts.append(
             FactDraft(f"This property sleeps a maximum of {property_.max_guests} guests.", "structured", "max_guests")
         )
@@ -353,7 +355,7 @@ async def sync_property_facts(db: AsyncSession, property_) -> int:
     Returns the number of facts written."""
     from app.models.faq_entry import FaqEntry
     from app.models.property_chunk import PropertyChunk
-    from app.services import embedding_service
+    from app.services import account_profiles, embedding_service
     from app.services.property import kb_retrieval
 
     entries = list(
@@ -369,7 +371,12 @@ async def sync_property_facts(db: AsyncSession, property_) -> int:
     from app.services import policy_service
 
     policies = await policy_service.effective_for_property(db, property_)
-    drafts = build_fact_chunks(property_, entries, policies)
+    drafts = build_fact_chunks(
+        property_,
+        entries,
+        policies,
+        speak_max_guests=(await account_profiles.profile_for_user_id(db, property_.user_id)).speaks_max_guests,
+    )
 
     existing = list(
         (

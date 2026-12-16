@@ -29,6 +29,10 @@ class User(UUIDPkMixin, TimestampMixin, Base):
     name: Mapped[str | None] = mapped_column(String(255))
     phone: Mapped[str | None] = mapped_column(String(32))
     tier: Mapped[str] = mapped_column(String(32), default="tier_1", server_default="tier_1")
+    # How this account is served (app/services/account_profiles.py): "str_host" (the default and the behaviour
+    # every host had before this column existed) or "hotel" (one hotel whose rooms are the units a guest books).
+    # Set by us, never by the host -- it is in UserOut but not UserUpdate.
+    account_profile: Mapped[str] = mapped_column(String(16), default="str_host", server_default="str_host")
     status: Mapped[str] = mapped_column(String(32), default="active", server_default="active")
 
     lead_exophone: Mapped[str | None] = mapped_column(String(32), unique=True, index=True)

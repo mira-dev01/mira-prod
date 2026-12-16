@@ -41,7 +41,7 @@ from app.models.faq_entry import FaqEntry
 from app.models.policy import Policy
 from app.models.property import Property
 from app.models.property_chunk import PropertyChunk
-from app.services import embedding_service, policy_service
+from app.services import account_profiles, embedding_service, policy_service
 from app.services.property.chunking import FACT_CHUNK_TYPE, build_fact_chunks
 from app.utils.dates import IST
 from app.voice import money_text
@@ -317,7 +317,12 @@ async def load_property_facts(db: AsyncSession, property_: Property, host_user_i
         policies = await policy_service.effective_for_property(db, property_)
         facts = [
             Fact(None, draft.text, draft.source_kind, draft.source_ref, draft.meta, None)
-            for draft in build_fact_chunks(property_, entries, policies)
+            for draft in build_fact_chunks(
+                property_,
+                entries,
+                policies,
+                speak_max_guests=(await account_profiles.profile_for_user_id(db, property_.user_id)).speaks_max_guests,
+            )
         ]
         await _schedule_lazy_sync(property_.id)
     else:
@@ -344,6 +349,35 @@ async def load_portfolio_facts(db: AsyncSession, user_id: uuid.UUID) -> list[Fac
         Fact(entry.id, f"Q: {entry.question} A: {entry.answer}", "faq_entry", str(entry.id), None, entry.question_embedding)
         for entry in entries
     ]
+
+
+async def load_hotel_policy_facts(db: AsyncSession, user_id: uuid.UUID) -> list[Fact]:
+    """HOTEL PROFILE only. The hotel's policies as facts, for a question asked before any room type is chosen.
+    Hotel-wide policies are already written into every room type's fact rows (with their embeddings), so they are
+    read back from there, once each, instead of being built a second time."""
+    rows = list(
+        (
+            await db.scalars(
+                select(PropertyChunk)
+                .join(Property, Property.id == PropertyChunk.property_id)
+                .where(
+                    Property.user_id == user_id,
+                    PropertyChunk.chunk_type == FACT_CHUNK_TYPE,
+                    PropertyChunk.source_kind == "policy",
+                )
+                .order_by(PropertyChunk.created_at, PropertyChunk.id)
+            )
+        ).all()
+    )
+    seen: set[str] = set()
+    facts: list[Fact] = []
+    for row in rows:
+        key = row.source_ref or row.text
+        if key in seen:
+            continue
+        seen.add(key)
+        facts.append(_fact_from_row(row))
+    return facts
 
 
 # --- search -----------------------------------------------------------------

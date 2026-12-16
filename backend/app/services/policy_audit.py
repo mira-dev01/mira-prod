@@ -34,7 +34,7 @@ from app.models.faq_entry import FaqEntry
 from app.models.policy import Policy
 from app.models.property import Property
 from app.models.property_chunk import PropertyChunk
-from app.services import policy_service, policy_stance
+from app.services import account_profiles, policy_service, policy_stance
 from app.services.property import chunking
 
 logger = logging.getLogger(__name__)
@@ -74,7 +74,12 @@ async def audit_property(db: AsyncSession, property_: Property, siblings: list[P
             )
         ).all()
     )
-    expected = chunking.build_fact_chunks(property_, faqs, effective)
+    expected = chunking.build_fact_chunks(
+        property_,
+        faqs,
+        effective,
+        speak_max_guests=(await account_profiles.profile_for_user_id(db, property_.user_id)).speaks_max_guests,
+    )
     expected_texts = {d.text for d in expected}
     expected_policy_refs = {d.source_ref for d in expected if d.source_kind == "policy"}
 

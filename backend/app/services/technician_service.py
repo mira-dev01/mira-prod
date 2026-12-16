@@ -32,3 +32,22 @@ async def find_technician(db: AsyncSession, property_id: uuid.UUID, specialty: s
         )
     ).all()
     return general[0] if general else None
+
+
+async def find_hotel_technician(db: AsyncSession, host_user_id: uuid.UUID, specialty: str) -> Technician | None:
+    """HOTEL PROFILE only: the best-rated technician for `specialty` on ANY of the host's room types, else the
+    best-rated "general" one (the caretaker)."""
+    from app.models.property import Property
+
+    for wanted in dict.fromkeys([specialty, "general"]):
+        rows = (
+            await db.scalars(
+                select(Technician)
+                .join(Property, Property.id == Technician.property_id)
+                .where(Property.user_id == host_user_id, Technician.specialty == wanted)
+                .order_by(Technician.rating.desc())
+            )
+        ).all()
+        if rows:
+            return rows[0]
+    return None

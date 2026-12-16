@@ -223,6 +223,8 @@ class UserOut(BaseModel):
     phone: str | None
     tier: str
     status: str
+    # "str_host" or "hotel" -- read-only, see User.account_profile.
+    account_profile: str = "str_host"
     # Whether the request's Clerk org matches settings.clerk_dev_org_id --
     # gates dev-only features (currently just "Talk to Mira") on the
     # frontend. Set as a dynamic attribute in get_current_user, never
