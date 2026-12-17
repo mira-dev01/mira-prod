@@ -53,6 +53,10 @@ function groupEntries(entries: FaqEntryOut[]): FaqGroup[] {
 /** FAQs with no category are listed together under this key. */
 const UNCATEGORIZED = "__none";
 const ALL = "all";
+const NEW_CATEGORY = "__new";
+const NO_CATEGORY = "__nocat";
+/** Offered in the category dropdown even before any FAQ uses them. */
+const DEFAULT_CATEGORIES = ["check-in", "check-out", "wifi", "parking", "food", "amenities", "house rules", "pets", "payments", "nearby", "safety"];
 
 /** The "type" a FAQ is listed under: its category, compared without case or stray spaces. */
 function typeKey(faq: FaqGroup): string {
@@ -107,6 +111,8 @@ export default function FaqPage() {
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [category, setCategory] = useState("");
+  // True while the host is typing a category that is not in the list yet.
+  const [addingCategory, setAddingCategory] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [search, setSearch] = useState("");
   const [propertyFilter, setPropertyFilter] = useState(ALL);
@@ -138,6 +144,16 @@ export default function FaqPage() {
   // The type picker lists every type the host has, with its count, whatever else is filtered.
   const typeOptions = groupByType(faqs);
   const typeGroups = groupByType(filteredEntries);
+  // Existing categories first-class, plus the defaults; compared without case.
+  const categoryOptions = (() => {
+    const seen = new Map<string, string>();
+    for (const name of [...DEFAULT_CATEGORIES, ...faqs.map((f) => (f.entry.category ?? "").trim())]) {
+      if (name && !seen.has(name.toLowerCase())) seen.set(name.toLowerCase(), name);
+    }
+    const current = category.trim();
+    if (current && !seen.has(current.toLowerCase())) seen.set(current.toLowerCase(), current);
+    return [...seen.values()].sort((a, b) => a.localeCompare(b));
+  })();
   const filtersActive = search.trim() !== "" || propertyFilter !== ALL || typeFilter !== ALL;
 
   function clearFilters() {
@@ -150,6 +166,7 @@ export default function FaqPage() {
     setQuestion("");
     setAnswer("");
     setCategory("");
+    setAddingCategory(false);
     setScope(ALL_PROPERTIES);
     setOriginalScope(ALL_PROPERTIES);
     setEditingId(null);
@@ -167,6 +184,7 @@ export default function FaqPage() {
     setQuestion(entry.question);
     setAnswer(entry.answer);
     setCategory(entry.category ?? "");
+    setAddingCategory(false);
     setScope(current);
     setOriginalScope(current);
     setAddOpen(true);
@@ -175,7 +193,7 @@ export default function FaqPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitting(true);
-    const fields = { question, answer, category: category || null };
+    const fields = { question, answer, category: category.trim() || null };
     try {
       if (editingId) {
         // Editing keeps the entry's status (verified stays verified). Content
@@ -391,7 +409,48 @@ export default function FaqPage() {
                 <PropertyScopePicker id="faq-scope" value={scope} onChange={setScope} properties={properties} />
               </FieldRow>
               <FieldRow label="Category" htmlFor="category">
-                <Input id="category" placeholder="e.g. wifi, parking" value={category} onChange={(e) => setCategory(e.target.value)} />
+                <div className="space-y-2">
+                  <Select
+                    value={addingCategory ? NEW_CATEGORY : category.trim() ? category.trim() : NO_CATEGORY}
+                    onValueChange={(v) => {
+                      if (!v) return;
+                      if (v === NEW_CATEGORY) {
+                        setAddingCategory(true);
+                        setCategory("");
+                      } else {
+                        setAddingCategory(false);
+                        setCategory(v === NO_CATEGORY ? "" : v);
+                      }
+                    }}
+                  >
+                    <SelectTrigger id="category" className="w-full">
+                      <SelectValue>
+                        {(value: string) =>
+                          value === NEW_CATEGORY ? "New category…" : value === NO_CATEGORY ? "No category" : value.charAt(0).toUpperCase() + value.slice(1)
+                        }
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NO_CATEGORY}>No category</SelectItem>
+                      {categoryOptions.map((name) => (
+                        <SelectItem key={name} value={name}>
+                          {name.charAt(0).toUpperCase() + name.slice(1)}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value={NEW_CATEGORY}>+ New category…</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {addingCategory && (
+                    <Input
+                      autoFocus
+                      aria-label="New category name"
+                      placeholder="e.g. laundry"
+                      maxLength={64}
+                      value={category}
+                      onChange={(e) => setCategory(e.target.value)}
+                    />
+                  )}
+                </div>
               </FieldRow>
               <FieldRow label="Question" htmlFor="question" required>
                 <Input id="question" required value={question} onChange={(e) => setQuestion(e.target.value)} />
