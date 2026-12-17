@@ -2,19 +2,20 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { Plus, Search } from "lucide-react";
+import { ChevronRight, Plus, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Cell, CellTitle, FieldRow, Sheet, WideCell } from "@/components/ui/sheet";
 import { DictationTextarea } from "@/components/ui/dictation-textarea";
 import { ExpandableText } from "@/components/expandable-text";
 import { Input } from "@/components/ui/input";
 import { RightPanel, RightPanelFooterButton } from "@/components/ui/right-panel";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusChip } from "@/components/status-chip";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useAsync } from "@/hooks/use-async";
 import { api, ApiError } from "@/lib/api";
-import { matchesSearch } from "@/lib/utils";
+import { cn, matchesSearch } from "@/lib/utils";
 import { UnansweredQuestionsCard } from "@/components/unanswered-questions-card";
 import {
   ALL_PROPERTIES,
@@ -49,6 +50,39 @@ function groupEntries(entries: FaqEntryOut[]): FaqGroup[] {
   return out;
 }
 
+/** FAQs with no category are listed together under this key. */
+const UNCATEGORIZED = "__none";
+const ALL = "all";
+
+/** The "type" a FAQ is listed under: its category, compared without case or stray spaces. */
+function typeKey(faq: FaqGroup): string {
+  return (faq.entry.category ?? "").trim().toLowerCase() || UNCATEGORIZED;
+}
+
+function typeLabel(key: string, faq: FaqGroup): string {
+  if (key === UNCATEGORIZED) return "Uncategorized";
+  const text = (faq.entry.category ?? "").trim();
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+type TypeGroup = { key: string; label: string; faqs: FaqGroup[] };
+
+/** Groups FAQs by type, A to Z, with the uncategorized ones last. */
+function groupByType(faqs: FaqGroup[]): TypeGroup[] {
+  const byKey = new Map<string, TypeGroup>();
+  for (const faq of faqs) {
+    const key = typeKey(faq);
+    const group = byKey.get(key) ?? { key, label: typeLabel(key, faq), faqs: [] };
+    group.faqs.push(faq);
+    byKey.set(key, group);
+  }
+  return [...byKey.values()].sort((a, b) => {
+    if (a.key === UNCATEGORIZED) return 1;
+    if (b.key === UNCATEGORIZED) return -1;
+    return a.label.localeCompare(b.label);
+  });
+}
+
 function sameScope(a: PropertyScope, b: PropertyScope): boolean {
   if (a.all || b.all) return a.all === b.all;
   return a.ids.length === b.ids.length && a.ids.every((id) => b.ids.includes(id));
@@ -75,21 +109,42 @@ export default function FaqPage() {
   const [category, setCategory] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [search, setSearch] = useState("");
+  const [propertyFilter, setPropertyFilter] = useState(ALL);
+  const [typeFilter, setTypeFilter] = useState(ALL);
+  // A type the host opened or closed by hand; otherwise a type is open only while a filter or search is on.
+  const [typeOpen, setTypeOpen] = useState<Record<string, boolean>>({});
 
   // One logical FAQ can be stored as several rows (one per property, sharing
   // a group_id). The table shows it once, with the full list of properties.
   const faqs = groupEntries(entries ?? []);
   const scopeOf = (faq: FaqGroup) => scopeFromPropertyIds(faq.rows.map((row) => row.property_id));
 
-  const filteredEntries = faqs.filter((faq) =>
-    matchesSearch(search, [
-      faq.entry.question,
-      faq.entry.answer,
-      scopeLabel(scopeOf(faq), properties),
-      faq.entry.category,
-      faq.entry.status,
-    ])
+  // A FAQ for every property (property_id null) applies to whichever property is picked.
+  const appliesToProperty = (faq: FaqGroup, propertyId: string) =>
+    faq.rows.some((row) => row.property_id === null || row.property_id === propertyId);
+
+  const filteredEntries = faqs.filter(
+    (faq) =>
+      (propertyFilter === ALL || appliesToProperty(faq, propertyFilter)) &&
+      (typeFilter === ALL || typeKey(faq) === typeFilter) &&
+      matchesSearch(search, [
+        faq.entry.question,
+        faq.entry.answer,
+        scopeLabel(scopeOf(faq), properties),
+        faq.entry.category,
+        faq.entry.status,
+      ])
   );
+  // The type picker lists every type the host has, with its count, whatever else is filtered.
+  const typeOptions = groupByType(faqs);
+  const typeGroups = groupByType(filteredEntries);
+  const filtersActive = search.trim() !== "" || propertyFilter !== ALL || typeFilter !== ALL;
+
+  function clearFilters() {
+    setSearch("");
+    setPropertyFilter(ALL);
+    setTypeFilter(ALL);
+  }
 
   function resetForm() {
     setQuestion("");
@@ -182,15 +237,51 @@ export default function FaqPage() {
 
         <Cell className="min-w-0 gap-0 p-0">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-4">
-            <CellTitle>Verified FAQ entries</CellTitle>
+            <CellTitle>FAQ entries by type</CellTitle>
             {entries && entries.length > 0 && (
-              <div className="w-full sm:w-64">
-                <Input
-                  placeholder="Search FAQ…"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  leadingIcon={<Search />}
-                />
+              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                <div className="w-full sm:w-56">
+                  <Input
+                    placeholder="Search FAQ…"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    leadingIcon={<Search />}
+                  />
+                </div>
+                <Select value={propertyFilter} onValueChange={(v) => v && setPropertyFilter(v)}>
+                  <SelectTrigger className="w-full sm:w-48" aria-label="Filter by property">
+                    <SelectValue>
+                      {(value: string) =>
+                        value === ALL ? "All properties" : (properties?.find((p) => p.id === value)?.name ?? "All properties")
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL}>All properties</SelectItem>
+                    {properties?.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Select value={typeFilter} onValueChange={(v) => v && setTypeFilter(v)}>
+                  <SelectTrigger className="w-full sm:w-44" aria-label="Filter by type">
+                    <SelectValue>
+                      {(value: string) =>
+                        value === ALL ? "All types" : (typeOptions.find((t) => t.key === value)?.label ?? "All types")
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL}>All types</SelectItem>
+                    {typeOptions.map((t) => (
+                      <SelectItem key={t.key} value={t.key}>
+                        {t.label} ({t.faqs.length})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             )}
           </div>
@@ -199,54 +290,82 @@ export default function FaqPage() {
           ) : !entries || entries.length === 0 ? (
             <p className="p-5 text-sm text-muted-foreground">No FAQ entries yet.</p>
           ) : filteredEntries.length === 0 ? (
-            <p className="p-5 text-sm text-muted-foreground">No FAQ entries match your search.</p>
+            <div className="flex flex-wrap items-center gap-3 p-5">
+              <p className="text-sm text-muted-foreground">No FAQ entries match these filters.</p>
+              <Button variant="outline" size="sm" onClick={clearFilters}>
+                Clear filters
+              </Button>
+            </div>
           ) : (
-            <div className="max-h-[32rem] min-w-0 overflow-auto px-3 py-2">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Question</TableHead>
-                    <TableHead>Answer</TableHead>
-                    <TableHead>Applies to</TableHead>
-                    <TableHead>Category</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead className="w-48" />
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {filteredEntries.map((faq) => {
-                    const entry = faq.entry;
-                    return (
-                      <TableRow key={entry.id} className="align-top">
-                        <TableCell className="w-[180px] max-w-[180px] py-3">
-                          <ExpandableText text={entry.question} maxLength={60} />
-                        </TableCell>
-                        <TableCell className="w-[220px] max-w-[220px] py-3 text-muted-foreground">
-                          <ExpandableText text={entry.answer} maxLength={90} />
-                        </TableCell>
-                        <TableCell className="py-3 break-words whitespace-normal">{scopeText(faq, properties)}</TableCell>
-                        <TableCell className="py-3 capitalize">{entry.category ?? "—"}</TableCell>
-                        <TableCell className="py-3">
-                          <StatusChip status={entry.status} tone={entry.status === "verified" ? "live" : "pending"} />
-                        </TableCell>
-                        <TableCell className="py-3">
-                          <div className="flex flex-wrap gap-2">
-                            <Button variant="outline" size="sm" onClick={() => openEdit(faq)}>
-                              Edit
-                            </Button>
-                            <Button variant="outline" size="sm" onClick={() => handleToggleVerified(entry.id, entry.status)}>
-                              {entry.status === "verified" ? "Unverify" : "Verify"}
-                            </Button>
-                            <Button variant="ghost" size="sm" onClick={() => handleDelete(entry.id)}>
-                              Remove
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
+            <div className="divide-y divide-border">
+              {typeGroups.map((group) => {
+                const isOpen = typeOpen[group.key] ?? filtersActive;
+                const unverified = group.faqs.filter((faq) => faq.entry.status !== "verified").length;
+                return (
+                  <section key={group.key}>
+                    <button
+                      type="button"
+                      aria-expanded={isOpen}
+                      onClick={() => setTypeOpen((open) => ({ ...open, [group.key]: !isOpen }))}
+                      className="flex w-full items-center gap-3 px-5 py-3.5 text-left transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:outline-none"
+                    >
+                      <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground transition-transform", isOpen && "rotate-90")} />
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium">{group.label}</span>
+                      {unverified > 0 && <span className="shrink-0 text-xs text-muted-foreground">{unverified} unverified</span>}
+                      <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                        {group.faqs.length} {group.faqs.length === 1 ? "entry" : "entries"}
+                      </span>
+                    </button>
+                    {isOpen && (
+                      <div className="min-w-0 overflow-auto px-3 pb-3">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Question</TableHead>
+                              <TableHead>Answer</TableHead>
+                              <TableHead>Applies to</TableHead>
+                              <TableHead>Status</TableHead>
+                              <TableHead className="w-48" />
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {group.faqs.map((faq) => {
+                              const entry = faq.entry;
+                              return (
+                                <TableRow key={entry.id} className="align-top">
+                                  <TableCell className="w-[200px] max-w-[200px] py-3">
+                                    <ExpandableText text={entry.question} maxLength={60} />
+                                  </TableCell>
+                                  <TableCell className="w-[240px] max-w-[240px] py-3 text-muted-foreground">
+                                    <ExpandableText text={entry.answer} maxLength={90} />
+                                  </TableCell>
+                                  <TableCell className="py-3 break-words whitespace-normal">{scopeText(faq, properties)}</TableCell>
+                                  <TableCell className="py-3">
+                                    <StatusChip status={entry.status} tone={entry.status === "verified" ? "live" : "pending"} />
+                                  </TableCell>
+                                  <TableCell className="py-3">
+                                    <div className="flex flex-wrap gap-2">
+                                      <Button variant="outline" size="sm" onClick={() => openEdit(faq)}>
+                                        Edit
+                                      </Button>
+                                      <Button variant="outline" size="sm" onClick={() => handleToggleVerified(entry.id, entry.status)}>
+                                        {entry.status === "verified" ? "Unverify" : "Verify"}
+                                      </Button>
+                                      <Button variant="ghost" size="sm" onClick={() => handleDelete(entry.id)}>
+                                        Remove
+                                      </Button>
+                                    </div>
+                                  </TableCell>
+                                </TableRow>
+                              );
+                            })}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
             </div>
           )}
         </Cell>

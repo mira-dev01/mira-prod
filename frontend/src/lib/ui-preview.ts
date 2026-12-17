@@ -241,8 +241,13 @@ const faqGaps = [
   { sample_id: "g2", question: "Do you allow pets at Woodhouse Farm?", count: 2, property_id: "preview-prop-2", last_asked_at: ago(30), suggested_faq_entry_id: null, suggested_answer: null, match_score: null, source: "guard_blocked" },
 ];
 const faqEntries = [
-  { id: "f1", user_id: "preview-user", property_id: "preview-prop-0", group_id: null, question: "Is breakfast included?", answer: "Breakfast is not included; the caretaker can cook on request for ₹400 a head.", category: null, status: "verified", verified_by: "host", created_at: ago(500), updated_at: ago(500) },
-  { id: "f2", user_id: "preview-user", property_id: "preview-prop-0", group_id: null, question: "How far is the nearest ATM?", answer: "About 4 km, in Old Manali.", category: null, status: "verified", verified_by: "host", created_at: ago(400), updated_at: ago(400) },
+  { id: "f1", user_id: "preview-user", property_id: "preview-prop-0", group_id: null, question: "Is breakfast included?", answer: "Breakfast is not included; the caretaker can cook on request for ₹400 a head.", category: "food", status: "verified", verified_by: "host", created_at: ago(500), updated_at: ago(500) },
+  { id: "f2", user_id: "preview-user", property_id: "preview-prop-0", group_id: null, question: "How far is the nearest ATM?", answer: "About 4 km, in Old Manali.", category: "nearby", status: "verified", verified_by: "host", created_at: ago(400), updated_at: ago(400) },
+  { id: "f3", user_id: "preview-user", property_id: null, group_id: null, question: "Is there Wi-Fi?", answer: "Yes, fibre Wi-Fi at every property; the password is on the fridge.", category: "wifi", status: "verified", verified_by: "host", created_at: ago(380), updated_at: ago(380) },
+  { id: "f4", user_id: "preview-user", property_id: "preview-prop-1", group_id: null, question: "Is there parking?", answer: "Space for two cars inside the gate; more on the road outside.", category: "parking", status: "verified", verified_by: "host", created_at: ago(360), updated_at: ago(360) },
+  { id: "f5", user_id: "preview-user", property_id: null, group_id: null, question: "What time is check-in?", answer: "From 2 pm. Early check-in is possible when the villa is free.", category: "Check-in", status: "verified", verified_by: "host", created_at: ago(340), updated_at: ago(340) },
+  { id: "f6", user_id: "preview-user", property_id: null, group_id: null, question: "What time is check-out?", answer: "By 11 am.", category: "check-in", status: "verified", verified_by: "host", created_at: ago(320), updated_at: ago(320) },
+  { id: "f7", user_id: "preview-user", property_id: "preview-prop-2", group_id: null, question: "Can we bring a dog?", answer: "Small dogs are fine with a ₹1,000 cleaning fee.", category: null, status: "pending", verified_by: null, created_at: ago(20), updated_at: ago(20) },
 ];
 
 const policyItems = [
