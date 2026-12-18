@@ -9,7 +9,6 @@ import { BusyCallsStep } from "@/components/agent/busy-calls-step";
 import { CollectStep } from "@/components/agent/collect-step";
 import { HotLeadStep } from "@/components/agent/hot-lead-step";
 import { NegotiationStep } from "@/components/agent/negotiation-step";
-import { PaymentsStep } from "@/components/agent/payments-step";
 import { VoiceStep } from "@/components/agent/voice-step";
 import { useAsync } from "@/hooks/use-async";
 import { api } from "@/lib/api";
@@ -43,8 +42,6 @@ function AgentPageContent() {
   // from what was just saved, not from what the page first loaded.
   const [saved, setSaved] = useState<AgentConfig | null>(null);
   const config = saved ?? data?.config ?? null;
-  const [savedOverrides, setSavedOverrides] = useState<Record<string, Partial<AgentConfig["payment"]>> | null>(null);
-  const overrides = savedOverrides ?? data?.payment_overrides ?? {};
 
   function handleStepChange(value: unknown) {
     if (typeof value !== "string" || !isStep(value)) return;
@@ -95,9 +92,6 @@ function AgentPageContent() {
             </TabsContent>
             <TabsContent value="voice" keepMounted className="pt-4">
               <VoiceStep />
-            </TabsContent>
-            <TabsContent value="payments" keepMounted className="pt-4">
-              {config && <PaymentsStep config={config} overrides={overrides} onSaved={setSaved} onOverridesChanged={setSavedOverrides} />}
             </TabsContent>
           </>
         )}

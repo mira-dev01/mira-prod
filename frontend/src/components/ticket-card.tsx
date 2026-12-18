@@ -7,7 +7,6 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ListRow, ListRowFooter, ListRowHeader } from "@/components/ui/list-row";
-import { SpacezStayRequestActions } from "@/components/spacez-stay-request-actions";
 import { StatusChip, type StatusTone } from "@/components/status-chip";
 import { useNow } from "@/hooks/use-now";
 import { api, ApiError } from "@/lib/api";
@@ -140,10 +139,7 @@ export function TicketCard({
           )}
         </div>
         <div className="flex gap-2">
-          {ticket.status === "open" && ticket.kind === "stay_request" ? (
-            // Spacez only: answered with yes / no (which messages the guest), never "mark done".
-            <SpacezStayRequestActions ticketId={ticket.id} onAnswered={onChanged} />
-          ) : ticket.status === "open" ? (
+          {ticket.status === "open" ? (
             <>
               <Button size="sm" disabled={busy} onClick={() => setStatus("done")}>
                 Mark done

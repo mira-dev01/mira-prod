@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useNotificationStream, useTicketStream } from "@/hooks/use-notification-stream";
-import type { ActiveBooking, NotificationOut, TicketOut, TicketSummary } from "@/lib/types";
+import type { NotificationOut, TicketOut, TicketSummary } from "@/lib/types";
 
 /**
  * What needs the host's attention on the Leads page, made visible everywhere in the dashboard: the red numbers on the
@@ -127,7 +127,7 @@ export function BookingActivityProvider({ children }: { children: React.ReactNod
 
   const refresh = useCallback(async () => {
     try {
-      const [{ count: activity }, summary] = await Promise.all([api.activeBookings.activityCount(), api.tickets.summary()]);
+      const [{ count: activity }, summary] = await Promise.all([Promise.resolve({ count: 0 }), api.tickets.summary()]);
       setActivityCount(activity);
       setTickets(summary);
       const before = last.current;
@@ -159,18 +159,10 @@ export function BookingActivityProvider({ children }: { children: React.ReactNod
   // A request from a booked guest that is not a ticket (or whose ticket has not shown up yet).
   const announceRequest = useCallback(
     async (notification: NotificationOut) => {
-      let who: ActiveBooking | undefined;
-      try {
-        const list = await api.activeBookings.list();
-        who = [...list.in_stay, ...list.upcoming].find((b) => b.lead_id === notification.booking_lead_id);
-      } catch {
-        /* the banner then just does not name the guest */
-      }
-      const name = who?.guest_name ?? "A guest with a booking";
-      toast(`${name}${who?.phase === "in_stay" ? " (checked in)" : ""} has a request`, {
+      toast("A guest has a request", {
         description: notification.message,
         duration: 8000,
-        action: { label: "View", onClick: () => router.push("/dashboard/leads?tab=checked-in") },
+        action: { label: "View", onClick: () => router.push("/dashboard/tickets") },
       });
       ping();
     },

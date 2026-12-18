@@ -8,7 +8,6 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { SpacezStayRequestActions } from "@/components/spacez-stay-request-actions";
 import { StatusChip } from "@/components/status-chip";
 import { KIND_LABEL, PHASE_LABEL, formatSpan } from "@/components/ticket-card";
 import { TicketDetailPanel } from "@/components/ticket-detail-panel";
@@ -152,10 +151,7 @@ function TicketRow({
       <TableCell className="py-3 align-middle text-sm whitespace-nowrap text-muted-foreground">{formatLeadTimestamp(ticket.created_at)}</TableCell>
       <TableCell className="py-3 pr-3 align-middle" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-end gap-1">
-          {open && ticket.kind === "stay_request" ? (
-            // Spacez only: answered with yes / no (which messages the guest), never "done".
-            <SpacezStayRequestActions ticketId={ticket.id} onAnswered={onChanged} />
-          ) : open ? (
+          {open ? (
             <Button size="sm" disabled={busy} onClick={() => setStatus("done")}>
               <Check className="size-4" />
               Done
