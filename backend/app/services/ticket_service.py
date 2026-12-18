@@ -199,26 +199,11 @@ async def list_tickets(
 
 
 async def attach_booking(db: AsyncSession, user_id: uuid.UUID, rows: list[dict]) -> list[dict]:
-    """Marks each ticket that is about a guest with a booking (Leads -> Checked-in) with that booking's lead and where
-    the stay stands: `booking_lead_id`, `booking_phase` (in_stay | upcoming | checked_out). The guest is found by
-    phone, the same way a booked guest's requests are. Read-only; a failure leaves the tickets unmarked."""
+    """Kept so callers keep one shape: every ticket carries `booking_lead_id` and `booking_phase`, both None on
+    mira-sales (booked-guest matching belonged to the removed post-sale features)."""
     for row in rows:
         row.setdefault("booking_lead_id", None)
         row.setdefault("booking_phase", None)
-    if not rows:
-        return rows
-    from app.services import active_booking_service  # here: it reaches this module through notification_service
-
-    try:
-        index = await active_booking_service.phone_index(db, user_id)
-    except Exception:
-        logger.exception("could not match tickets to booked guests")
-        await db.rollback()
-        return rows
-    for row in rows:
-        match = index.get(active_booking_service.phone_key(row.get("guest_phone")))
-        if match is not None:
-            row["booking_lead_id"], row["booking_phase"] = match
     return rows
 
 

@@ -70,12 +70,8 @@ class PriceBreakdown:
     # off it). Distinct from the nights-only case above because the guest DID
     # give exact dates -- the spoken caveat differs.
     live_rate_unavailable: bool = False
-    # SPACEZ ONLY: the line-by-line bill (spacez_stay_bill.to_dict) when the property has full booking terms. Then `total`
-    # is what the guest PAYS in full (total reservation + GST + pickup), the one number to say aloud.
-    bill: dict | None = None
     # The host's advance and the balance on `total`, in whole rupees, worked out in code
-    # (app/services/quote_money.py) from the host's advance_payment_percent -- or, for a Spacez villa, taken from
-    # its bill's split payment. None = the host defines no advance, so none is ever spoken.
+    # (app/services/quote_money.py) from the host's advance_payment_percent. None = the host defines no advance, so none is ever spoken.
     advance: int | None = None
     balance: int | None = None
 

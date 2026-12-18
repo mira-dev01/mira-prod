@@ -130,11 +130,6 @@ _KB_FIELDS = frozenset(
     }
 )
 
-# Spacez only: a villa with booking terms states its rates and bedrooms in its knowledge base
-# (app/services/spacez_knowledge.py), so these rebuild the facts for THAT kind of property -- an ordinary
-# property's base price is not a fact and must not cost a rebuild.
-_SPACEZ_KB_FIELDS = frozenset({"base_price", "weekend_rate_enabled", "weekend_price", "bedroom_count"})
-
 
 _ROOM_RENTAL_FIELDS = ("room_rental_enabled", "room_base_price", "rentable_room_count", "room_max_guests")
 
@@ -558,7 +553,7 @@ async def update_property(
         setattr(property_, field, value)
     await _commit_or_number_conflict(db)
     await db.refresh(property_)
-    if _KB_FIELDS & updates.keys() or (property_.pricing_terms and _SPACEZ_KB_FIELDS & updates.keys()):
+    if _KB_FIELDS & updates.keys():
         await _resync_facts(db, property_)
     if _NAME_FIELDS & updates.keys():
         _resync_policy_scopes(current_user.id)

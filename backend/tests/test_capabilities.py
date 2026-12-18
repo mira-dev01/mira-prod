@@ -7,9 +7,7 @@ from app.config import settings
 from app.models.host_capability import HostCapability
 from app.models.negotiation_rule import NegotiationRule
 from app.models.property import Property
-from app.models.technician import Technician
 from app.models.user import User
-from app.schemas.tool import DispatchTechnicianArgs
 from app.services import capability_registry, capability_service, tool_handlers
 from app.services.capability_registry import CAPABILITIES, CAPABILITIES_BY_ID, GROUPS_BY_ID
 from tests.conftest import auth_headers_for
@@ -102,7 +100,7 @@ async def test_existing_host_defaults_match_pre_capability_behavior(client, auth
     assert resp.status_code == 200
     caps = _by_id(resp.json())
     # Everything that worked before capabilities existed is still on.
-    for cap_id in ("guest_support_agent", "lead_agent", "negotiation", "calendar_sync", "technician_dispatch"):
+    for cap_id in ("guest_support_agent", "lead_agent", "negotiation", "calendar_sync"):
         assert caps[cap_id]["enabled"] is True, cap_id
     # Live Airbnb pricing was always opt-in per property.
     assert caps["live_airbnb_pricing"]["enabled"] is False
@@ -113,18 +111,14 @@ async def test_readiness_reflects_real_data(client, auth_headers, db_session, te
     caps = _by_id((await client.get("/api/v1/capabilities", headers=auth_headers)).json())
     assert caps["guest_support_agent"]["state"] == "needs_setup"
     assert caps["pricing_quotes"]["state"] == "needs_setup"
-    assert caps["technician_dispatch"]["state"] == "needs_setup"
 
     property_ = Property(user_id=test_user.id, name="Villa", city="Goa", exophone="+918000000001", base_price=5000)
     db_session.add(property_)
-    await db_session.commit()
-    db_session.add(Technician(property_id=property_.id, name="Raj", specialty="general", phone="+919000000000"))
     await db_session.commit()
 
     caps = _by_id((await client.get("/api/v1/capabilities", headers=auth_headers)).json())
     assert caps["guest_support_agent"]["state"] == "ready"
     assert caps["pricing_quotes"]["state"] == "ready"
-    assert caps["technician_dispatch"]["state"] == "ready"
     # Soft requirement unmet -> still ready, but surfaced.
     handoff = caps["host_handoff"]
     assert handoff["state"] == "ready"
@@ -143,25 +137,25 @@ async def test_core_capability_cannot_be_disabled(client, auth_headers):
 
 async def test_disable_and_reenable_preference_persists(client, auth_headers, db_session, test_user):
     resp = await client.patch(
-        "/api/v1/capabilities/technician_dispatch", json={"enabled": False}, headers=auth_headers
+        "/api/v1/capabilities/guest_messaging", json={"enabled": False}, headers=auth_headers
     )
     assert resp.status_code == 200
     caps = _by_id(resp.json())
-    assert caps["technician_dispatch"]["enabled"] is False
-    assert caps["technician_dispatch"]["state"] == "disabled"
+    assert caps["guest_messaging"]["enabled"] is False
+    assert caps["guest_messaging"]["state"] == "disabled"
 
     row = await db_session.scalar(
         select(HostCapability).where(
-            HostCapability.user_id == test_user.id, HostCapability.capability_id == "technician_dispatch"
+            HostCapability.user_id == test_user.id, HostCapability.capability_id == "guest_messaging"
         )
     )
     assert row is not None and row.enabled is False and row.disabled_at is not None
 
     caps = _by_id((await client.get("/api/v1/capabilities", headers=auth_headers)).json())
-    assert caps["technician_dispatch"]["enabled"] is False
+    assert caps["guest_messaging"]["enabled"] is False
 
-    resp = await client.patch("/api/v1/capabilities/technician_dispatch", json={"enabled": True}, headers=auth_headers)
-    assert _by_id(resp.json())["technician_dispatch"]["enabled"] is True
+    resp = await client.patch("/api/v1/capabilities/guest_messaging", json={"enabled": True}, headers=auth_headers)
+    assert _by_id(resp.json())["guest_messaging"]["enabled"] is True
 
 
 async def test_negotiation_is_bound_to_existing_user_field(client, auth_headers, db_session, test_user):
@@ -272,48 +266,29 @@ async def test_hard_dependency_blocks_enable_and_dependent_blocks_disable(
 
 async def test_setup_state_and_config_validation(client, auth_headers):
     resp = await client.patch(
-        "/api/v1/capabilities/technician_dispatch", json={"setup_state": "deferred"}, headers=auth_headers
+        "/api/v1/capabilities/guest_messaging", json={"setup_state": "deferred"}, headers=auth_headers
     )
     assert resp.status_code == 200
-    assert _by_id(resp.json())["technician_dispatch"]["setup_state"] == "deferred"
+    assert _by_id(resp.json())["guest_messaging"]["setup_state"] == "deferred"
 
     resp = await client.patch(
-        "/api/v1/capabilities/technician_dispatch", json={"config": {"made_up": True}}, headers=auth_headers
+        "/api/v1/capabilities/guest_messaging", json={"config": {"made_up": True}}, headers=auth_headers
     )
     assert resp.status_code == 422
 
 
 async def test_capability_state_is_host_isolated(client, auth_headers, db_session, test_user):
     other = await _make_user(db_session)
-    await client.patch("/api/v1/capabilities/technician_dispatch", json={"enabled": False}, headers=auth_headers)
+    await client.patch("/api/v1/capabilities/guest_messaging", json={"enabled": False}, headers=auth_headers)
 
     other_caps = _by_id((await client.get("/api/v1/capabilities", headers=auth_headers_for(other))).json())
-    assert other_caps["technician_dispatch"]["enabled"] is True
+    assert other_caps["guest_messaging"]["enabled"] is True
 
     rows = (await db_session.scalars(select(HostCapability).where(HostCapability.user_id == other.id))).all()
     assert rows == []
 
 
-# ── Enforcement: technician dispatch ───────────────────────────────────
 
-
-async def test_dispatch_disabled_flags_host_without_naming_technician(test_property, db_session):
-    from app.services.notification_service import list_notifications
-
-    db_session.add(
-        Technician(property_id=test_property.id, name="Plumber Joe", specialty="plumbing", phone="+911234567890")
-    )
-    db_session.add(HostCapability(user_id=test_property.user_id, capability_id="technician_dispatch", enabled=False))
-    await db_session.commit()
-
-    args = DispatchTechnicianArgs(property_id=str(test_property.id), issue_type="plumbing", urgency="high")
-    result = await tool_handlers.handle_dispatch_technician(db_session, args, call_session_id=None, host_user_id=test_property.user_id)
-    assert "Plumber Joe" not in result
-    assert "flagged" in result.lower()
-
-    notifications = await list_notifications(db_session)
-    assert any("Technician dispatch is turned off" in n.message for n in notifications)
-    assert not any("Plumber Joe" in n.message for n in notifications)
 
 
 async def test_is_capability_enabled_fails_open(monkeypatch):
@@ -322,7 +297,7 @@ async def test_is_capability_enabled_fails_open(monkeypatch):
             raise RuntimeError("db down")
 
     monkeypatch.setattr(capability_service, "AsyncSessionLocal", _Boom())
-    assert await capability_service.is_capability_enabled(uuid.uuid4(), "technician_dispatch") is True
+    assert await capability_service.is_capability_enabled(uuid.uuid4(), "guest_messaging") is True
 
 
 @pytest.mark.parametrize("cap_id", ["guest_support_agent", "unknown_cap"])

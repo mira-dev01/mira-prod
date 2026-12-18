@@ -54,7 +54,6 @@ from app.models.user import User
 from app.schemas.agent_config import AgentConfig
 from app.schemas.tool import (
     CheckCalendarArgs,
-    DispatchTechnicianArgs,
     EscalateToHostArgs,
     GetPricingArgs,
     LeadTemperature,
@@ -69,7 +68,7 @@ from app.schemas.tool import (
     ToolBusinessError,
     UpdateLeadArgs,
 )
-from app.services import agent_config_service, custom_fields, lead_service, spacez_stay_requests, tool_handlers
+from app.services import agent_config_service, custom_fields, lead_service, tool_handlers
 from app.services.amenity_taxonomy import canonicalize_amenities, canonicalize_amenity
 from app.services.property.budget import (
     canonical_budget_band,
@@ -198,8 +197,6 @@ def build_voice_tools(
     silence_watchdog: SilenceWatchdogProcessor | None = None,
     property_recommendation_guard: PropertyRecommendationGuardProcessor | None = None,
     kb_grounding_guard: KnowledgeGroundingGuardProcessor | None = None,
-    payments_enabled: bool = False,
-    spacez_enabled: bool = False,
 ) -> list:
     """Build the tool functions for one call, bound to its call_session_id/property_id/host_user_id.
 
@@ -476,116 +473,6 @@ def build_voice_tools(
         await params.result_callback(result)
 
     @tool()
-    async def send_payment_link(
-        params: FunctionCallParams,
-        property_id: str,
-        guest_name: str | None = None,
-        phone: str | None = None,
-        payment_option: str | None = None,
-        email: str | None = None,
-        purpose_of_stay: str | None = None,
-        special_request: str | None = None,
-    ):
-        """Send the guest a payment link on WhatsApp and hold their dates for them.
-        Use ONLY after you have quoted the price for exact dates and the guest has agreed
-        to it and wants to book. The amount and dates are taken from the price you quoted --
-        you cannot set them. Never ask for card or UPI details on the call.
-
-        Args:
-            property_id: The property's id, as given to you in your instructions.
-            guest_name: The guest's full name, if known.
-            phone: The WhatsApp number to send it to, ONLY if the guest gave a different number
-                from the one they are calling from.
-            payment_option: "full" or "split", exactly what the guest chose when you offered both.
-                Never choose for them.
-            email: The guest's email address (some bookings need it).
-            purpose_of_stay: Why they are staying, in the guest's own words (birthday, wedding,
-                family trip, a shoot ...).
-            special_request: Anything special the guest asked the villa team for, if they did.
-        """
-        # A quote that is an estimate or has no exact dates cannot be paid for: the handler below says so. Any other
-        # quote must first be read back to the guest and confirmed with a clear yes.
-        quote = state.quoted_price
-        if quote and not quote.get("is_estimate") and quote.get("check_in") and quote.get("check_out"):
-            if await _readback_blocks(params):
-                return
-        async with AsyncSessionLocal() as db:
-            result = await tool_handlers.handle_send_payment_link(
-                db,
-                host_user_id=host_user_id,
-                property_id=property_id,
-                quote=state.quoted_price,
-                guest_name=guest_name or state.slots.get("guest_name"),
-                phone=phone,
-                call_session_id=call_session_id,
-                payment_option=payment_option,
-                email=email or state.slots.get("email"),
-                purpose_of_stay=purpose_of_stay or state.slots.get("purpose_of_stay"),
-                special_request=special_request,
-            )
-        if property_recommendation_guard is not None:
-            # The next reply is held to "not confirmed until the payment says so".
-            property_recommendation_guard.record_tool_result("payment_status", {"paid": False})
-        await params.result_callback(result)
-
-    @tool()
-    async def get_payment_status(params: FunctionCallParams, guest_says_payment_failed: bool = False):
-        """Check right now whether the guest has paid the link you sent on this call. Call it when
-        the guest says they have paid, when they ask whether it went through, or before you say
-        anything about a booking being confirmed. Say only what the result tells you: a booking is
-        confirmed ONLY when it says PAID.
-
-        Args:
-            guest_says_payment_failed: True when the guest says their payment did not go through,
-                the page showed an error, or they closed the payment page. The same link is sent to
-                them again on WhatsApp and the dates stay held.
-        """
-        async with AsyncSessionLocal() as db:
-            result = await tool_handlers.handle_get_payment_status(
-                db, host_user_id=host_user_id, call_session_id=call_session_id, guest_says_failed=guest_says_payment_failed
-            )
-        if property_recommendation_guard is not None:
-            property_recommendation_guard.record_tool_result("payment_status", {"paid": str(result).startswith("PAID")})
-        await params.result_callback(result)
-
-    # -- SPACEZ ONLY: a guest who already has a confirmed booking asks for an early check-in / late check-out.
-    # Only offered to a host with Spacez villas (spacez_enabled). The logic is in
-    # app/services/spacez_stay_requests.py: it finds the booking by phone, quotes the flat fee, and opens a
-    # ticket for the team to say yes or no (yes -> payment link on WhatsApp, no -> "can't do it" on WhatsApp).
-    @tool()
-    async def request_early_late_checkout(
-        params: FunctionCallParams,
-        early_checkin: bool = False,
-        late_checkout: bool = False,
-        phone: str | None = None,
-        note: str | None = None,
-    ):
-        """For a guest who ALREADY HAS a confirmed booking and asks for an early check-in and/or a late
-        check-out. Looks up their booking, tells you the flat charge, and sends the request to the team to
-        confirm. Never promise it: say you will let the team check, and if it is possible you will share the
-        payment link on WhatsApp. For a NEW booking enquiry do not use this -- pass requested_early_checkin /
-        requested_late_checkout to get_pricing instead.
-
-        Args:
-            early_checkin: True if they want an early check-in.
-            late_checkout: True if they want a late check-out.
-            phone: The number the booking was made with, ONLY if the guest gave a different one from the
-                number they are calling from.
-            note: The time they asked for, in their own words, if they said one.
-        """
-        async with AsyncSessionLocal() as db:
-            result = await spacez_stay_requests.handle_request(
-                db,
-                host_user_id=host_user_id,
-                call_session_id=call_session_id,
-                guest_phone=phone or caller_number,
-                early_checkin=early_checkin,
-                late_checkout=late_checkout,
-                note=note,
-            )
-        await params.result_callback(result)
-
-    @tool()
     async def get_pricing(
         params: FunctionCallParams,
         property_id: str,
@@ -598,14 +485,6 @@ def build_voice_tools(
         requested_late_checkout: bool = False,
         stay_scope: str | None = None,
         rooms: int | None = None,
-        # Spacez only (read just for a villa with booking terms -- they shape its bill): children ... pickup_drop.
-        children: int | None = None,
-        pets: int | None = None,
-        meals: list[str] | None = None,
-        welcome_drinks: bool = False,
-        party_platter_qty: int | None = None,
-        addons: list[str] | None = None,
-        pickup_drop: bool = False,
     ):
         """Get total price including base rate, cleaning fee, taxes.
 
@@ -637,16 +516,6 @@ def build_voice_tools(
                 details you were given). "entire_place" (the default) or "rooms" to price
                 individual rooms at the room rate. Pass what the guest is actually booking.
             rooms: How many rooms, when stay_scope is "rooms".
-            children: How many of num_guests are children (ages 2 to 12), if any. num_guests is
-                everyone: adults plus children. Pets are never part of num_guests.
-            pets: How many pets are coming, if any.
-            meals: Which meals the guest wants priced, from breakfast, lunch, dinner. Only what the
-                guest asked for -- never add one yourself.
-            welcome_drinks: True only if the guest asked for welcome drinks and snacks.
-            party_platter_qty: How many party platters, if the guest asked.
-            addons: Add-on kits the guest asked for (for example "bbq experience"). If the result
-                says the kit is not on file, say the team will check; never quote a price yourself.
-            pickup_drop: True only if the guest asked for pickup and drop.
         """
         if await _collect_gate_blocks(
             params,
@@ -672,13 +541,6 @@ def build_voice_tools(
                     requested_late_checkout=requested_late_checkout,
                     stay_scope=stay_scope,
                     rooms=rooms,
-                    children=children or 0,
-                    pets=pets or 0,
-                    meals=meals or [],
-                    welcome_drinks=welcome_drinks,
-                    party_platter_qty=party_platter_qty or 0,
-                    addons=addons or [],
-                    pickup_drop=pickup_drop,
                 )
 
                 if _is_bookable(args.check_in):
@@ -734,7 +596,6 @@ def build_voice_tools(
                         is_estimate=breakdown.is_estimate,
                         stay_scope=args.stay_scope,
                         rooms=args.rooms,
-                        bill=breakdown.bill,
                         num_guests=args.num_guests,
                         advance=breakdown.advance,
                         balance=breakdown.balance,
@@ -764,36 +625,6 @@ def build_voice_tools(
                     on_priced=_on_priced,
                     window_start=window_start,
                 )
-            except ValidationError as exc:
-                result = ToolOutcome.invalid_arguments(exc)
-        await params.result_callback(result)
-
-    @tool()
-    async def dispatch_technician(
-        params: FunctionCallParams,
-        property_id: str,
-        issue_type: IssueType,
-        urgency: Urgency,
-        guest_phone: str | None = None,
-    ):
-        """Call a local technician for physical issues.
-
-        Args:
-            property_id: The property's id, as given to you in your instructions.
-            issue_type: One of plumbing, electrical, ac, wifi, lock, general.
-            urgency: One of low, medium, high, emergency.
-            guest_phone: The guest's phone number, if known. Leave unset to use the
-                caller's own number automatically (see your instructions).
-        """
-        async with AsyncSessionLocal() as db:
-            try:
-                args = DispatchTechnicianArgs(
-                    property_id=property_id,
-                    issue_type=issue_type,
-                    urgency=urgency,
-                    guest_phone=guest_phone or caller_number,
-                )
-                result = await tool_handlers.handle_dispatch_technician(db, args, call_session_id, host_user_id)
             except ValidationError as exc:
                 result = ToolOutcome.invalid_arguments(exc)
         await params.result_callback(result)
@@ -2067,9 +1898,6 @@ def build_voice_tools(
     return [
         check_calendar,
         get_pricing,
-        *([send_payment_link, get_payment_status] if payments_enabled else []),
-        *([request_early_late_checkout] if spacez_enabled else []),  # Spacez only
-        dispatch_technician,
         send_whatsapp,
         send_photos,
         send_property_list,

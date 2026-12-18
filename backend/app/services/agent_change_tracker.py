@@ -44,7 +44,7 @@ _PROPERTY_COLUMNS = frozenset(
         "city", "locality", "base_price", "host_transfer_phone", "usp", "house_rules", "neighborhood_info",
         "landmarks", "faq", "amenities", "check_in_time", "check_out_time", "max_guests", "minimum_nights",
         "saturday_minimum_stay_enabled", "room_rental_enabled", "room_base_price", "rentable_room_count",
-        "room_max_guests", "room_details", "seasonal_notes", "agent_config_overrides", "pricing_terms",
+        "room_max_guests", "room_details", "seasonal_notes", "agent_config_overrides",
         "weekend_rate_enabled", "weekend_price", "call_handling_mode", "call_handling_schedule_start",
         "call_handling_schedule_end", "timezone",
     }
@@ -63,9 +63,9 @@ TRACKED_MODELS: tuple[type, ...] = (*_OWNER_COLUMN, PricingRule, User)
 # Owned models that deliberately do NOT mark the agent as changed.
 IGNORED_MODELS = frozenset(
     {
-        "Booking", "CallLease", "CallSession", "GuestProfile", "HoldWaiter", "HostOnboarding", "Lead",
-        "Notification", "PaymentRequest", "PriceEvent", "PropertyChunk", "ServiceUsageEvent",
-        "SpacezStayRequest", "Technician", "Ticket", "UnansweredQuestion", "UserUiPreference",
+        "Booking", "CallSession", "GuestProfile", "HostOnboarding", "Lead",
+        "Notification", "PriceEvent", "PropertyChunk", "ServiceUsageEvent",
+        "Ticket", "UnansweredQuestion", "UserUiPreference",
     }
 )
 

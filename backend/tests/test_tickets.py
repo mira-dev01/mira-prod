@@ -9,12 +9,10 @@ from app.config import settings
 from app.database import AsyncSessionLocal
 from app.integrations import twilio_client
 from app.models.notification import Notification
-from app.models.technician import Technician
 from app.models.ticket import Ticket
 from app.models.user import User
 from app.prompts.system_prompt import build_lead_system_prompt, build_system_prompt
 from app.schemas.tool import (
-    DispatchTechnicianArgs,
     EscalateToHostArgs,
     RequestHostTransferArgs,
     SendPhotosArgs,
@@ -160,20 +158,6 @@ async def test_a_transfer_the_host_may_have_missed_leaves_a_ticket(db_session, t
     (ticket,) = await _tickets(test_call_session.id)
     assert ticket.kind == "transfer" and ticket.urgency == "high" and "Wants to haggle" in ticket.summary
 
-
-async def test_technician_requests_leave_a_ticket_in_every_case(db_session, test_user, test_property, test_call_session):
-    args = DispatchTechnicianArgs(property_id=str(test_property.id), issue_type="plumbing", urgency="high")
-
-    await tool_handlers.handle_dispatch_technician(db_session, args, test_call_session.id, host_user_id=test_property.user_id)  # none on file
-    (no_tech,) = await _tickets(test_call_session.id)
-    assert no_tech.kind == "technician" and "No plumbing technician" in no_tech.detail
-
-    async with AsyncSessionLocal() as db:
-        db.add(Technician(property_id=test_property.id, name="Ravi", phone="+911111111111", specialty="plumbing", rating=4.5))
-        await db.commit()
-    await tool_handlers.handle_dispatch_technician(db_session, args, test_call_session.id, host_user_id=test_property.user_id)
-    kinds = sorted(t.summary for t in await _tickets(test_call_session.id))
-    assert len(kinds) == 2 and any("Ravi" in k for k in kinds)
 
 
 async def test_asking_for_photos_when_none_exist_is_recorded_not_just_said(

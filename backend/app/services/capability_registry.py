@@ -231,37 +231,6 @@ CAPABILITIES: tuple[Capability, ...] = (
         voice_tools=("get_pricing",),
     ),
     Capability(
-        id="online_payments",
-        name="Online payments",
-        description="Sends a payment link once a guest agrees a price, and holds their dates while they pay.",
-        benefit="Bookings can be paid for without you chasing, and no two guests can take the same dates.",
-        group="bookings_pricing",
-        activation="preference",
-        enforcement="enforced",
-        default_enabled=True,
-        on_effect=(
-            "Mira sends a Razorpay payment link on WhatsApp after a guest agrees a quoted price, and holds "
-            "their dates while they pay."
-        ),
-        off_effect=(
-            "Mira never sends payment links; you confirm bookings and collect payment yourself. "
-            "Links already sent stay valid until they are paid or run out."
-        ),
-        hard_dependencies=("pricing_quotes",),
-        requirements=(
-            Requirement(
-                "razorpay_connected",
-                "Your Razorpay account connected",
-                True,
-                "Connect Razorpay",
-                "/dashboard/settings?tab=billing",
-            ),
-        ),
-        integrations=(IntegrationRef("payment_encryption", required=True),),
-        routes=("/dashboard/settings?tab=billing", "/dashboard/agent?step=payments"),
-        voice_tools=("send_payment_link",),
-    ),
-    Capability(
         id="negotiation",
         name="Discount negotiation",
         description="Mira can offer discounts within the limits you set on the Agent page.",
@@ -344,31 +313,6 @@ CAPABILITIES: tuple[Capability, ...] = (
         onboarding_setup="first_property",
     ),
     # ── Guest Support ──────────────────────────────────────────────────
-    Capability(
-        id="technician_dispatch",
-        name="Technician dispatch",
-        description="Routes maintenance issues to the right technician and alerts you.",
-        benefit="Maintenance issues get routed without you triaging every call.",
-        group="guest_support",
-        activation="preference",
-        enforcement="enforced",
-        default_enabled=True,
-        on_effect="Mira names the best-matched technician to the guest and sends you a dispatch alert.",
-        off_effect="Mira still logs the issue and flags it to you, but never names or suggests a technician.",
-        hard_dependencies=("property_management",),
-        requirements=(
-            Requirement(
-                "technician_on_file",
-                "At least one technician added",
-                True,
-                "Add a technician",
-                "/dashboard/settings?tab=technicians",
-            ),
-        ),
-        routes=("/dashboard/settings?tab=technicians",),
-        voice_tools=("dispatch_technician",),
-        onboarding_setup="technicians",
-    ),
     Capability(
         id="guest_messaging",
         name="Photos & WhatsApp follow-ups",

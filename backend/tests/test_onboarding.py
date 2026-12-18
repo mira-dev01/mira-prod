@@ -66,7 +66,7 @@ async def test_selection_applies_capabilities(client, auth_headers, db_session, 
     caps = {c["id"]: c for c in (await client.get("/api/v1/capabilities", headers=auth_headers)).json()["capabilities"]}
     assert caps["lead_agent"]["enabled"] is True
     assert caps["calendar_sync"]["enabled"] is True
-    assert caps["technician_dispatch"]["enabled"] is False
+    assert caps["guest_messaging"]["enabled"] is False
     assert caps["negotiation"]["enabled"] is False
     await db_session.refresh(test_user)
     assert test_user.negotiation_allowed is False

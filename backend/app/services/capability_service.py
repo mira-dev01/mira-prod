@@ -21,7 +21,6 @@ from app.models.faq_entry import FaqEntry
 from app.models.host_capability import HostCapability
 from app.models.negotiation_rule import NegotiationRule
 from app.models.property import Property
-from app.models.technician import Technician
 from app.models.user import User
 from app.schemas.capability import (
     CapabilityCatalogOut,
@@ -34,7 +33,7 @@ from app.schemas.capability import (
     RequirementDefOut,
     RequirementOut,
 )
-from app.services import billing_service, notification_preferences_service
+from app.services import notification_preferences_service
 from app.services.capability_registry import (
     CAPABILITIES,
     GROUPS,
@@ -43,7 +42,6 @@ from app.services.capability_registry import (
     get_capability,
 )
 
-from app.utils import secrets
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +70,6 @@ class HostSnapshot:
     has_property_photos: bool = False
     has_legacy_property_faq: bool = False
     properties_without_transfer_phone: int = 0
-    technician_count: int = 0
     verified_faq_count: int = 0
     approved_rule_count: int = 0
     rows: dict[str, HostCapability] = field(default_factory=dict)
@@ -106,10 +103,8 @@ _REQUIREMENT_CHECKS: dict[str, Callable[[HostSnapshot], bool]] = {
     "negotiation_policy": lambda s: s.approved_rule_count > 0 or s.user.max_discount_percent_override is not None,
     "live_pricing_property": lambda s: s.has_live_pricing_property,
     "ical_linked": lambda s: s.has_ical_link,
-    "technician_on_file": lambda s: s.technician_count > 0,
     "property_photos": lambda s: s.has_property_photos,
     "faq_knowledge": lambda s: s.verified_faq_count > 0 or s.has_legacy_property_faq,
-    "razorpay_connected": lambda s: billing_service.is_connected(s.user),
 }
 
 
@@ -128,9 +123,6 @@ _INTEGRATIONS: dict[str, tuple[str, Callable[[], bool]]] = {
     "email": ("Email (Resend)", lambda: bool(settings.resend_api_key)),
     "searchapi": ("Airbnb live prices (SearchApi)", lambda: bool(settings.searchapi_api_key)),
     "bright_data": ("Airbnb listing import (Bright Data)", lambda: bool(settings.bright_data_api_key)),
-    # Hosts' Razorpay secrets are only ever stored encrypted: without the
-    # server key there is nowhere safe to put them.
-    "payment_encryption": ("Secure key storage", secrets.is_configured),
 }
 
 
@@ -197,12 +189,6 @@ async def load_snapshot(db: AsyncSession, user: User) -> HostSnapshot:
         snap.has_legacy_property_faq |= bool(p.faq)
         snap.properties_without_transfer_phone += 0 if _has_usable_phone(p.host_transfer_phone) else 1
 
-    snap.technician_count = await db.scalar(
-        select(func.count())
-        .select_from(Technician)
-        .join(Property, Technician.property_id == Property.id)
-        .where(Property.user_id == user.id)
-    ) or 0
     snap.verified_faq_count = await db.scalar(
         select(func.count()).select_from(FaqEntry).where(FaqEntry.user_id == user.id, FaqEntry.status == "verified")
     ) or 0

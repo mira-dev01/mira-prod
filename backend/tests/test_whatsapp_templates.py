@@ -55,11 +55,6 @@ def test_values_become_one_clean_line():
     assert len(wt.clean_value("x" * 5000)) <= wt.MAX_VALUE_CHARS
 
 
-def test_render_fills_every_placeholder_including_the_two_digit_ones():
-    values = [f"v{i}" for i in range(1, 19)]
-    text = wt.render("spacez_booking_confirmed", values)
-    assert "{{" not in text and "Your stay code: v18" in text and "Booking ID: v2" in text and "Grill kit: v10" in text
-
 
 # -- sending ----------------------------------------------------------------------------------------------------
 
@@ -186,30 +181,6 @@ async def test_the_public_list_page_endpoint_returns_each_property_with_its_phot
     assert set(body[0]) == {"id", "name", "city", "photos"}  # nothing beyond the public gallery fields
     assert (await client.get("/api/v1/properties/gallery")).json() == []
 
-
-
-def test_the_spacez_message_builders_fill_exactly_the_placeholders_their_templates_have():
-    from datetime import date
-    from decimal import Decimal
-    from types import SimpleNamespace
-
-    from app.services import spacez_booking_confirmation as bc
-
-    prop = SimpleNamespace(display_name="Deccan Escape", name="x")
-    bill = {"lines": [{"label": "Stay", "amount": 14000, "note": "2 nights", "struck": False}], "request": {"adults": 8, "children": 0, "pets": 0}}
-    request = SimpleNamespace(
-        id=__import__("uuid").uuid4(), guest_name="Asha Rao", short_url="https://pay/x", check_in=date(2026, 12, 8), check_out=date(2026, 12, 10),
-        amount_due=Decimal(7000), total_amount=Decimal(14000), balance_due_on=None, details={"bill": bill, "purpose": "Birthday", "stay_code": "DECC-0001"},
-    )
-    expected = {
-        "spacez_payment_link": bc.payment_link_values(prop, request),
-        "spacez_booking_confirmed": bc.confirmation_values(prop, request),
-        "spacez_shoot_held": bc.shoot_held_values(prop, request),
-        "spacez_payment_unsuccessful": bc.payment_unsuccessful_values(request, "4:30 PM IST on 5 Dec"),
-    }
-    for key, values in expected.items():
-        assert len(values) == len(wt.TEMPLATES[key].variables), key
-        assert "{{" not in wt.render(key, values), key
 
 
 # -- a template Twilio accepts but WhatsApp then refuses must not be silent ---------------------------------

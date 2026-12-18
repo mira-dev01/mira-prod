@@ -2,7 +2,7 @@
 
 Why templates at all: WhatsApp only delivers a free-text message from a business to someone who has messaged
 that business in the last 24 hours (Twilio error 63016 otherwise). A guest who has just PHONED has not, so
-every message Mira sends after a call (payment link, receipt, photos, ...) must go as an approved template.
+every message Mira sends after a call (photos, property lists, ...) must go as an approved template.
 
 HOW TO USE THIS FILE
   1. In the Twilio console (Messaging -> Content Template Builder) create one template per entry in
@@ -36,15 +36,6 @@ logger = logging.getLogger(__name__)
 #  Each starts with "HX" and is shown next to the template in the Twilio console.
 # =====================================================================================================
 
-# --- SPACEZ ONLY: the booking flow -------------------------------------------------------------------
-SPACEZ_PAYMENT_LINK_SID = "HXb5cb14f9d85feb9c122a0912eec7606a"          # sent the moment the guest agrees to book: the bill and the payment link
-SPACEZ_BOOKING_CONFIRMED_SID = "HX99cec2c7017564549aec73565e025719"     # sent once the payment is received (stay villa): details + stay code
-SPACEZ_SHOOT_HELD_SID = "HX68d73026d5d58cf4306b9372f427447a"         # sent once the payment is received (a shoot): "your dates are held"
-SPACEZ_PAYMENT_UNSUCCESSFUL_SID = "HXb4ae3182f8cd8f5f77ea8533acd769df"  # sent when the guest's payment failed / the checkout was closed: try again
-SPACEZ_STAY_FEE_LINK_SID = "HXe29e0e8b5077e31b736995c7ecd17a6d"         # early check-in / late check-out approved by the team: the fee's payment link
-SPACEZ_STAY_REQUEST_DECLINED_SID = "HX7ef197fc70d7bddf8debf66f2b3457cd" # early check-in / late check-out declined by the team
-SPACEZ_STAY_FEE_RECEIVED_SID = "HXad5f915415854a0e3bd220d23a737ee2"     # early check-in / late check-out fee received
-
 # --- ALL HOSTS: photos and property lists ----------------------------------------------------------
 PHOTOS_SID = "HXd24159ea2cae50b655508e061d39b3b3"                       # photos of ONE property (a link to its gallery page)
 SHORTLIST_SID = "HXf5d4166bdda8c729751698d00314e93f"                    # the list of every property recommended on the call + one link with their photos
@@ -72,156 +63,9 @@ class Template:
         return str(globals().get(self.sid_const) or "").strip()
 
 
-_FOOTER = "Regards,\nTeam Spacez\n\nwww.spacez.co"
-
 TEMPLATES: dict[str, Template] = {
     t.key: t
     for t in (
-        # -- Spacez: booking ----------------------------------------------------------------------
-        Template(
-            "spacez_payment_link",
-            "SPACEZ_PAYMENT_LINK_SID",
-            "Payment link with the calculation of the grand total",
-            "Hi {{1}}, complete your Spacez booking payment here: {{2}}\n\n"
-            "Your booking: {{3}}\n"
-            "Bill: {{4}}\n"
-            "Grand total: {{5}}\n\n"
-            "Your dates are held while you pay.\n\n"
-            "Team Spacez",
-            (
-                "guest's first name",
-                "the payment link (https://...)",
-                "villa, dates and party, e.g. Deccan Escape, 12 Dec 2026 to 14 Dec 2026, 8 adults",
-                "the calculation on ONE line, e.g. Stay Rs 14,000 + Extra guests Rs 1,500 = Rs 15,500, + GST (5%) Rs 775",
-                "what to pay, e.g. Rs 16,275 (full payment) or Rs 8,138 now, Rs 8,137 due by 5 Dec 2026",
-            ),
-        ),
-        Template(
-            "spacez_booking_confirmed",
-            "SPACEZ_BOOKING_CONFIRMED_SID",
-            "Payment received: the booking details (the document's confirmation message) and the stay code",
-            "Hello {{1}}, Your Booking is now confirmed\n"
-            "The Booking Details is following:\n"
-            "Booking ID: {{2}}\n"
-            "Stay Name: {{3}}\n"
-            "Stay Selection: Full villa\n"
-            "Check in Date: {{4}}\n"
-            "Check Out Date: {{5}}\n"
-            "Number of Guests: {{6}}\n"
-            "Breakfast Purchased: {{7}}\n"
-            "Lunch purchased: {{8}}\n"
-            "Dinner purchased: {{9}}\n"
-            "Grill kit: {{10}}\n"
-            "Food Platter: {{11}}\n"
-            "Movie kit: {{12}}\n"
-            "Floating kit: {{13}}\n"
-            "Stay Purpose: {{14}}\n"
-            "Payment Amount: {{15}}\n"
-            "Payment Remaining: {{16}}\n"
-            "Payment Status: {{17}}\n"
-            "Booking Status: Pending Host Approval\n"
-            "Your stay code: {{18}}\n\n"
-            "Spacez Food and Hospitality takes pleasure in promptly satisfying our guest's stay needs. "
-            "Please leave a text here for any concern or requests.\n\n" + _FOOTER,
-            (
-                "guest's first name",
-                "booking id, e.g. SPZ-1A2B3C",
-                "villa name",
-                "check-in date, e.g. 12 Dec, 2026",
-                "check-out date",
-                "e.g. 8 Adults, 0 Children, 0 Pets",
-                "Yes / No / Free",
-                "Yes / No",
-                "Yes / No",
-                "number of grill kits, e.g. 0",
-                "number of food platters, e.g. 0",
-                "number of movie kits, e.g. 0",
-                "number of floating kits, e.g. 0",
-                "stay purpose, e.g. Birthday",
-                "amount paid now, e.g. ₹8,138",
-                "amount still to pay, e.g. ₹8,137",
-                "Paid in full / Half paid",
-                "the stay code, e.g. DECC-0007",
-            ),
-        ),
-        Template(
-            "spacez_shoot_held",
-            "SPACEZ_SHOOT_HELD_SID",
-            "Payment received for a shoot: dates held, the team will call",
-            "Hello {{1}}, Payment successful. Your dates are held.\n\n"
-            "Booking ID: {{2}}\n"
-            "Stay Name: {{3}}\n"
-            "Check in Date: {{4}}\n"
-            "Check Out Date: {{5}}\n"
-            "Your stay code: {{6}}\n\n"
-            "Our team will call you to understand the crew and setup, then confirm your booking.\n\n" + _FOOTER,
-            (
-                "guest's first name",
-                "booking id",
-                "villa name",
-                "check-in date",
-                "check-out date",
-                "the stay code",
-            ),
-        ),
-        Template(
-            "spacez_payment_unsuccessful",
-            "SPACEZ_PAYMENT_UNSUCCESSFUL_SID",
-            "Payment failed or checkout closed: try again with the same link",
-            "Hi {{1}}, Payment unsuccessful. Almost there! Your villa is held, just one more try needed "
-            "to finish booking your stay.\n\n"
-            "Try again here: {{2}}\n"
-            "Your dates stay held until {{3}}.\n\n"
-            "Team Spacez",
-            (
-                "guest's first name",
-                "the same payment link",
-                "when the hold ends, e.g. 4:30 PM IST on 5 Dec",
-            ),
-        ),
-        Template(
-            "spacez_stay_fee_link",
-            "SPACEZ_STAY_FEE_LINK_SID",
-            "Early check-in / late check-out approved: pay the flat fee",
-            "Hi {{1}}! Good news: our team can arrange {{2}} for your stay at {{3}} ({{4}}).\n\n"
-            "The flat charge is {{5}}. Please pay here to confirm it: {{6}}\n\n" + _FOOTER,
-            (
-                "guest's first name",
-                "what was asked, e.g. early check-in and late check-out",
-                "villa name",
-                "stay dates, e.g. 12 Dec 2026 to 14 Dec 2026",
-                "the fee, e.g. Rs 1,500",
-                "the payment link",
-            ),
-        ),
-        Template(
-            "spacez_stay_request_declined",
-            "SPACEZ_STAY_REQUEST_DECLINED_SID",
-            "Early check-in / late check-out declined",
-            "Hi {{1}}, thank you for asking. Our team won't be able to arrange {{2}} for your stay at {{3}} ({{4}}). "
-            "Everything else about your booking stays exactly as it is. "
-            "Please message us here if there is anything else we can do.\n\n" + _FOOTER,
-            (
-                "guest's first name",
-                "what was asked",
-                "villa name",
-                "stay dates",
-            ),
-        ),
-        Template(
-            "spacez_stay_fee_received",
-            "SPACEZ_STAY_FEE_RECEIVED_SID",
-            "Early check-in / late check-out fee received",
-            "Thank you {{1}}! We've received {{2}} for {{3}} at {{4}} ({{5}}). "
-            "Our team will look after the timing on the day.\n\n" + _FOOTER,
-            (
-                "guest's first name",
-                "the amount, e.g. Rs 1,500",
-                "what was paid for",
-                "villa name",
-                "stay dates",
-            ),
-        ),
         # -- all hosts: photos and lists -------------------------------------------------------
         Template(
             "photos",
@@ -275,7 +119,7 @@ async def send(to_phone: str, key: str, values: list, *, fallback_text: str) -> 
       * the template itself failing (not approved yet, wrong variable count) -> one free-text try with
         `fallback_text`, and the failure is logged so it is noticed.
 
-    Never raises: a messaging problem must not break a live call or the payment flow around it."""
+    Never raises: a messaging problem must not break a live call."""
     from app.integrations import twilio_client  # here, so printing the catalog needs no server settings
 
     template = TEMPLATES[key]
