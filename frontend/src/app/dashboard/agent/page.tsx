@@ -17,12 +17,11 @@ import type { AgentConfig } from "@/lib/types";
 
 // One tab per question a host answers about their agent. Order follows a
 // call: who counts as a lead worth chasing and what Mira asks them, what she
-// can offer, how she sounds, how a booking gets confirmed and paid for.
+// can offer, how she sounds. Bookings are confirmed by the host.
 const STEPS = [
   { id: "lead", label: "Lead qualification" },
   { id: "negotiation", label: "Negotiation policy" },
   { id: "voice", label: "Voice" },
-  { id: "payments", label: "Payments" },
 ] as const;
 type StepId = (typeof STEPS)[number]["id"];
 
@@ -49,7 +48,7 @@ function AgentPageContent() {
     router.replace(`/dashboard/agent?step=${value}`, { scroll: false });
   }
 
-  const needsConfig = step === "lead" || step === "payments";
+  const needsConfig = step === "lead";
   const waiting = authLoading || (needsConfig && configLoading);
 
   return (
