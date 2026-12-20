@@ -153,18 +153,23 @@ def _guest_keys(stay: dict) -> set[str]:
 _PHASE_ORDER = {"in_stay": 0, "upcoming": 1, "completed": 2}
 
 
-async def find_for_phone(db: AsyncSession, user_id: uuid.UUID, phone: str | None) -> Lead | None:
-    """The host's active booking (stay not over) for the guest with this phone number, if any."""
+async def find_stay_for_phone(db: AsyncSession, user_id: uuid.UUID, phone: str | None) -> tuple[Lead, str] | None:
+    """The host's booking (stay not over) for the guest with this phone number, with where the stay stands
+    ("in_stay" | "upcoming"), or None. A guest in two stays maps to the one in progress."""
     key = phone_key(phone)
     if not key:
         return None
     stays = await _stays(db, user_id)
-    if not stays:
-        return None
     for stay in sorted(stays, key=lambda st: _PHASE_ORDER[st["phase"]]):
         if stay["phase"] != "completed" and key in _guest_keys(stay):
-            return stay["lead"]
+            return stay["lead"], stay["phase"]
     return None
+
+
+async def find_for_phone(db: AsyncSession, user_id: uuid.UUID, phone: str | None) -> Lead | None:
+    """The host's active booking (stay not over) for the guest with this phone number, if any."""
+    found = await find_stay_for_phone(db, user_id, phone)
+    return found[0] if found else None
 
 
 async def phone_index(db: AsyncSession, user_id: uuid.UUID) -> dict[str, tuple[uuid.UUID, str]]:

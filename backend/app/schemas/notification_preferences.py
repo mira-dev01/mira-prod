@@ -90,8 +90,41 @@ class LeadLabels(BaseModel):
         return self
 
 
+RouteTarget = Literal["owner", "sales"]
+
+
+class LeadRouting(BaseModel):
+    """Which of the portfolio's two numbers a lead of each tier reaches (live transfer and alerts): the owner's
+    (User.phone, or the property's group number) or the sales team's (sales_phone). Default: hot and very hot leads
+    go to the owner, everything else to the sales team. See app/services/lead_routing.py."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    hot: RouteTarget = "owner"
+    warm: RouteTarget = "sales"
+    cold: RouteTarget = "sales"
+    not_qualified: RouteTarget = "sales"
+
+
+def _clean_phone(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    digits = re.sub(r"\D", "", value)
+    if not 10 <= len(digits) <= 15 or re.search(r"[^\d+\s()-]", value):
+        raise ValueError("enter a phone number with 10 to 15 digits")
+    return value
+
+
 class NotificationPreferences(BaseModel):
     model_config = ConfigDict(extra="ignore")
+
+    # The sales team's number: the second of a portfolio's two numbers (the first is the owner's, User.phone).
+    # None = no sales number, so every lead goes to the owner exactly as before.
+    sales_phone: str | None = Field(default=None, max_length=32)
+    lead_routing: LeadRouting = Field(default_factory=LeadRouting)
 
     # Who live transfers and alerts reach: one number for the whole
     # account (User.phone), or a number per group of properties
@@ -115,6 +148,11 @@ class NotificationPreferences(BaseModel):
     def _valid_template(cls, value: str | None) -> str | None:
         return check_template(value)
 
+    @field_validator("sales_phone")
+    @classmethod
+    def _valid_sales_phone(cls, value: str | None) -> str | None:
+        return _clean_phone(value)
+
 
 class NotificationPreferencesUpdate(BaseModel):
     """Partial update -- only the fields sent change."""
@@ -122,6 +160,8 @@ class NotificationPreferencesUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     transfer_number_mode: Literal["single", "per_property"] | None = None
+    sales_phone: str | None = Field(default=None, max_length=32)
+    lead_routing: LeadRouting | None = None
     call_summary_email: bool | None = None
     escalation_email: bool | None = None
     call_summary_subject: str | None = Field(default=None, max_length=200)
@@ -137,6 +177,11 @@ class NotificationPreferencesUpdate(BaseModel):
     @classmethod
     def _valid_template(cls, value: str | None) -> str | None:
         return check_template(value)
+
+    @field_validator("sales_phone")
+    @classmethod
+    def _valid_sales_phone(cls, value: str | None) -> str | None:
+        return _clean_phone(value)
 
 
 class NotificationSettingsOut(BaseModel):
