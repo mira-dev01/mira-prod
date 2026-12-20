@@ -90,17 +90,17 @@ class LeadLabels(BaseModel):
         return self
 
 
-RouteTarget = Literal["owner", "sales"]
+RouteTarget = Literal["owner", "sales", "both"]
 
 
 class LeadRouting(BaseModel):
     """Which of the portfolio's two numbers a lead of each tier reaches (live transfer and alerts): the owner's
-    (User.phone, or the property's group number) or the sales team's (sales_phone). Default: hot and very hot leads
-    go to the owner, everything else to the sales team. See app/services/lead_routing.py."""
+    (User.phone, or the property's group number), the sales team's (sales_phone), or both. Default: hot and very hot
+    leads go to the owner AND the sales team, everything else to the sales team only. See app/services/lead_routing.py."""
 
     model_config = ConfigDict(extra="ignore")
 
-    hot: RouteTarget = "owner"
+    hot: RouteTarget = "both"
     warm: RouteTarget = "sales"
     cold: RouteTarget = "sales"
     not_qualified: RouteTarget = "sales"
