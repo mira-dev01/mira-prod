@@ -330,6 +330,20 @@ CAPABILITIES: tuple[Capability, ...] = (
         integrations=(IntegrationRef("twilio_whatsapp", required=False),),
         voice_tools=("send_whatsapp", "send_photos"),
     ),
+    Capability(
+        id="in_stay_service",
+        name="In-stay requests (Checked-in)",
+        description="Keeps a tally on the dashboard of booked guests and the requests they make after checking in.",
+        benefit="Requests from guests who are staying are kept with their booking instead of getting lost among new enquiries.",
+        group="guest_support",
+        activation="preference",
+        enforcement="enforced",
+        default_enabled=False,
+        on_effect="Leads -> Checked-in lists booked guests by stay phase, with their open requests and a count on the sidebar.",
+        off_effect="The Checked-in list is hidden and requests from booked guests are not tagged to their booking.",
+        hard_dependencies=("property_management",),
+        routes=("/dashboard/leads",),
+    ),
     # ── Leads & Guest CRM ──────────────────────────────────────────────
     Capability(
         id="lead_capture",

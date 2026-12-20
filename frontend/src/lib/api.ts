@@ -1,4 +1,5 @@
 import type {
+  ActiveBookingsOut,
   AirbnbUrlImportStatus,
   AnalyticsEntryInput,
   AnalyticsLayout,
@@ -437,6 +438,12 @@ export const api = {
       request<void>(`/faq/${id}${buildQuery({ group: opts?.group })}`, { method: "DELETE" }),
     setScope: (id: string, scope: FaqScope) =>
       request<FaqEntryOut[]>(`/faq/${id}/scope`, { method: "PUT", body: JSON.stringify(scope) }),
+  },
+  activeBookings: {
+    list: () => request<ActiveBookingsOut>("/bookings/active"),
+    activityCount: () => request<{ count: number }>("/bookings/active/activity-count"),
+    markSeen: (leadId: string) =>
+      request<{ cleared: number }>(`/bookings/active/${leadId}/activity/read`, { method: "POST" }),
   },
   tickets: {
     list: (state: "open" | "resolved" | "all" = "open") => request<TicketOut[]>(`/tickets${buildQuery({ state })}`),

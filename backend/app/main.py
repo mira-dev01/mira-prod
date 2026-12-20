@@ -13,6 +13,7 @@ from app.integrations import llm_clients
 from app.utils import background
 from app.voice import handoff_signal
 from app.api.v1 import (
+    active_bookings,
     analytics,
     auth,
     bookings,
@@ -389,6 +390,7 @@ app.include_router(auth.router, prefix=API_PREFIX)
 app.include_router(properties.router, prefix=API_PREFIX)
 # Before bookings: /bookings/active must not be read as /bookings/{booking_id}.
 app.include_router(bookings.router, prefix=API_PREFIX)
+app.include_router(active_bookings.router, prefix=API_PREFIX)
 app.include_router(calls.router, prefix=API_PREFIX)
 app.include_router(guests.router, prefix=API_PREFIX)
 app.include_router(pricing.router, prefix=API_PREFIX)

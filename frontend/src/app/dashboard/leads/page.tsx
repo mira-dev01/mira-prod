@@ -17,8 +17,11 @@ import { StatusChip, type StatusTone } from "@/components/status-chip";
 import { CloseLeadDialog } from "@/components/close-lead-dialog";
 import { DateRangePicker } from "@/components/date-range-picker";
 import { LeadDetailPanel, LEAD_STATUSES, leadUrgencyTone } from "@/components/lead-detail-panel";
+import { ActivityBadge } from "@/components/activity-badge";
+import { CheckedInTab } from "@/components/checked-in-tab";
 import { WhatsAppButton } from "@/components/whatsapp-button";
 import { useAsync } from "@/hooks/use-async";
+import { useBookingActivity } from "@/lib/booking-activity-context";
 import { useDateRange } from "@/hooks/use-date-range";
 import { api, ApiError } from "@/lib/api";
 import { leadGuestLabel, leadPhoneLabel, useLeadLabels } from "@/lib/leads";
@@ -27,11 +30,11 @@ import type { LeadOut, LeadStatus } from "@/lib/types";
 
 // Tab order on the page: Active leads, Checked-in. Missed calls live on the Calls page, Tickets has its own sidebar
 // page, and a guest's service requests are on their own row in Checked-in, so those have no tab here any more.
-const VALID_TABS = ["leads"] as const;
+const VALID_TABS = ["leads", "checked-in"] as const;
 type RequestsTab = (typeof VALID_TABS)[number];
 
 // Links made before the tabs were reorganised (overview cards, funnel, notification banners, bookmarks).
-const LEGACY_TABS: Record<string, RequestsTab> = { booking: "leads", active: "leads", service: "leads", "checked-in": "leads" };
+const LEGACY_TABS: Record<string, RequestsTab> = { booking: "leads", active: "checked-in", service: "checked-in" };
 
 // Tabs that moved to a page of their own: the old link goes there.
 const MOVED_TABS: Record<string, string> = { missed: "/dashboard/calls?tab=missed", tickets: "/dashboard/tickets" };
@@ -553,6 +556,7 @@ function LiveRequestsPageContent() {
   const initialTab = searchParams.get("tab");
   const [tab, setTab] = useState<RequestsTab>(resolveTab(initialTab) ?? "leads");
   // The red number: what needs the host in Checked-in (guest requests and their open tickets).
+  const { checkedInCount } = useBookingActivity();
 
   // Missed calls and Tickets moved out of this page: an old link to them goes to where they are now.
   useEffect(() => {
@@ -573,9 +577,16 @@ function LiveRequestsPageContent() {
       <Tabs value={tab} onValueChange={handleTabChange}>
         <TabsList>
           <TabsTrigger value="leads">Active leads</TabsTrigger>
+          <TabsTrigger value="checked-in">
+            Checked-in
+            <ActivityBadge count={checkedInCount} noun="item" className="ml-1.5" />
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="leads" className="pt-4">
           <ActiveLeadsTabContent />
+        </TabsContent>
+        <TabsContent value="checked-in" className="pt-4">
+          <CheckedInTab />
         </TabsContent>
       </Tabs>
     </div>
