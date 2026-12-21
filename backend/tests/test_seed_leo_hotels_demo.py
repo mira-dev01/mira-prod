@@ -173,4 +173,25 @@ async def test_removing_the_demo_facts_removes_only_those(db_session):
     host = await db_session.scalar(select(User).where(User.email == seed_module.DEMO_EMAIL))
     faq = (await db_session.scalars(select(FaqEntry).where(FaqEntry.user_id == host.id))).all()
     assert not [f for f in faq if f.verified_by == seed_module.DEMO_TAG]
-    assert len([f for f in faq if f.status == "verified"]) == len(seed_module.VERIFIED_FACTS) + len(seed_module.ROOMS)
+    assert len([f for f in faq if f.status == "verified"]) == len(seed_module.VERIFIED_FACTS) + len(seed_module.ROOMS) + len(seed_module.ROOM_FACTS)
+
+
+async def test_the_family_suite_answers_how_many_rooms_it_has_but_not_how_many_guests(db_session):
+    await _run()
+    host = await db_session.scalar(select(User).where(User.email == seed_module.DEMO_EMAIL))
+    room = await db_session.scalar(select(Property).where(Property.user_id == host.id, Property.name.like("Two-Bedroom%")))
+    from app.schemas.tool import SearchFaqArgs
+    from app.services import tool_handlers
+
+    for query in ("family suite rooms", "how many bedrooms in family suite"):
+        result = await tool_handlers.handle_search_faq(
+            db_session, SearchFaqArgs(query=query, property_id=str(room.id)), host.id, None
+        )
+        assert "two separate bedrooms" in result and "2 bedrooms (two rooms)" in result, (query, result)
+
+    guests = await db_session.scalar(
+        select(FaqEntry).where(FaqEntry.property_id == room.id, FaqEntry.question == "How many guests can stay in the Family Suite?")
+    )
+    assert guests.status == "pending" and guests.verified_by.startswith("pending:")
+    facts = "\n".join(f.text for f in await kb_retrieval.load_property_facts(db_session, room, host.id))
+    assert "How many guests can stay" not in facts and "6 guests" not in facts

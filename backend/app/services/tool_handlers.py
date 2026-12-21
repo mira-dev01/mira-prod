@@ -22,7 +22,6 @@ from app.integrations import email_client, twilio_client
 from app.integrations.email_templates import build_escalation_email_html, build_photos_email_html
 from app.models.call_session import CallSession
 from app.models.property import Property
-from app.models.ticket import Ticket
 from app.models.user import User
 from app.schemas.tool import (
     CheckCalendarArgs,
@@ -368,16 +367,7 @@ async def _double_occupancy_answer(
         "guest there is a temporary hold on the whole-place booking while you resolve this. Please decide whether the "
         "room booking(s) stay (and the whole-place request is declined) or the dates can be freed, and tell the guest."
     )
-    already_raised = call_session_id is not None and (
-        await db.scalar(
-            select(Ticket.id).where(
-                Ticket.call_session_id == call_session_id,
-                Ticket.kind == "escalation",
-                Ticket.summary == reason[:255],
-            )
-        )
-        is not None
-    )
+    already_raised = await ticket_service.already_raised(db, call_session_id, reason)
     if not already_raised:
         try:
             await handle_escalate_to_host(
@@ -1645,8 +1635,12 @@ async def handle_escalate_to_host(
     call_session_id: uuid.UUID | None,
     host_user_id: uuid.UUID,
     guest_profile_id: uuid.UUID | None = None,
+    built_summary: str | None = None,
 ) -> str:
-    """property_id is optional -- a guest can ask to be escalated/transferred
+    """built_summary is the server's own summary, used when the model sent
+    none. It never replaces a summary already on the lead.
+
+    property_id is optional -- a guest can ask to be escalated/transferred
     to the host before ever choosing a specific property (e.g. right at the
     top of a portfolio-wide Lead Agent call). host_user_id is what actually
     routes this escalation to the right host; property_ is only used to name
@@ -1663,9 +1657,10 @@ async def handle_escalate_to_host(
     property_name = property_.name if property_ is not None else None
     subject_line = property_name or "your account"
 
+    call_summary = args.call_summary or built_summary
     message = f"Escalation for {subject_line}: {args.reason}"
-    if args.call_summary:
-        message += f" | Summary: {args.call_summary}"
+    if call_summary:
+        message += f" | Summary: {call_summary}"
     if args.guest_phone:
         message += f" | Guest: {args.guest_phone}"
 
@@ -1686,6 +1681,9 @@ async def handle_escalate_to_host(
         properties_discussed=[property_name] if property_name else [],
         escalated=True,
     )
+    if built_summary and not lead.conversation_summary:
+        lead.conversation_summary = built_summary
+        await db.commit()
 
     notification = await notification_service.create_notification(
         db,
@@ -1714,6 +1712,7 @@ async def handle_escalate_to_host(
         property_id=property_.id if property_ is not None else None,
         call_session_id=call_session_id,
         notification_id=notification.id,
+        merge=True,
     )
 
     # In-app notification above covers hosts watching the dashboard live;
@@ -1748,7 +1747,7 @@ async def handle_escalate_to_host(
                         property_name=subject_line,
                         urgency=args.urgency,
                         reason=args.reason,
-                        call_summary=args.call_summary,
+                        call_summary=call_summary,
                         guest_phone=args.guest_phone,
                         call_session_id=call_session_id,
                         lead_temperature=lead.lead_temperature,
@@ -1770,7 +1769,7 @@ async def handle_escalate_to_host(
                     urgency=args.urgency,
                     property_name=subject_line,
                     reason=args.reason,
-                    call_summary=args.call_summary,
+                    call_summary=call_summary,
                     guest_phone=args.guest_phone,
                     dashboard_url=call_page_url,
                 )

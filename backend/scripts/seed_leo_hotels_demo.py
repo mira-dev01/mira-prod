@@ -347,6 +347,17 @@ DEMO_FACTS = [
     ),
 ]
 
+# Answers about one room type, spoken once that room type is chosen. (question, answer, category, source, room key)
+ROOM_FACTS = [
+    (
+        "How many bedrooms/rooms does the Family Suite have?",
+        "The Family Suite has two separate bedrooms and a spacious living area.",
+        "rooms",
+        _site(ROOM_PAGES["family"]),
+        "family",
+    ),
+]
+
 # Conflicting or unconfirmed: status "pending", never spoken. (question, answer, category, source, room key or None)
 PENDING_FACTS = [
     (
@@ -378,6 +389,14 @@ PENDING_FACTS = [
         "page. Not confirmed.",
         "rooms",
         ROOM_PAGES["family"],
+        "family",
+    ),
+    (
+        "How many guests can stay in the Family Suite?",
+        "Stayflexi shows a maximum of 6 guests for the Skyline Family Suite, but that name does not match the website "
+        "and the number is not confirmed.",
+        "rooms",
+        "https://bookingengine.stayflexi.com/?hotel_id=34405",
         "family",
     ),
 ]
@@ -444,6 +463,14 @@ DEMO_QUESTIONS = [
     "Are pets allowed?",
     "What is the cancellation policy?",
     "Is there parking?",
+    "family suite rooms",
+    "how many bedrooms in family suite",
+]
+
+# Also asked with the room type chosen, and printed in full: (room key, question).
+ROOM_QUESTIONS = [
+    ("family", "family suite rooms"),
+    ("family", "how many bedrooms in family suite"),
 ]
 
 
@@ -456,6 +483,7 @@ def count_facts() -> dict[str, int]:
         "pending (never spoken)": len(PENDING_FACTS) + len(ROOMS),  # + one rate-source note per room type
         "policies (active)": len(POLICIES),
         "room-type descriptions (verified)": len(ROOMS),
+        "room-type answers (verified)": len(ROOM_FACTS),
     }
 
 
@@ -563,6 +591,7 @@ async def seed(dry_run: bool, remove_demo: bool, refresh_photos: bool) -> int:
         rows = [(q, a, c, v, "verified", None) for q, a, c, v in VERIFIED_FACTS]
         rows += [(q, a, c, DEMO_TAG, "verified", None) for q, a, c in DEMO_FACTS]
         rows += [(q, a, c, f"pending:{src}", "pending", key) for q, a, c, src, key in PENDING_FACTS]
+        rows += [(q, a, c, v, "verified", key) for q, a, c, v, key in ROOM_FACTS]
         for room in ROOMS:
             rows.append((room.description_q, room.description_a, "rooms", _site(ROOM_PAGES[room.key]), "verified", room.key))
             q, a = rate_source_note(room)
@@ -615,9 +644,10 @@ async def seed(dry_run: bool, remove_demo: bool, refresh_photos: bool) -> int:
 
         # Read once: _embeddings expires every loaded object, and an expired attribute cannot be reloaded here.
         host_id = host.id
+        room_ids = {key: prop.id for key, prop in properties.items()}
         await _resync(db, host_id)
         await _embeddings(db, host_id)
-        await _warm(db, host_id)
+        await _warm(db, host_id, room_ids)
     return 0
 
 
@@ -700,7 +730,7 @@ async def _embeddings(db, host_id, timeout_s: float = 120.0) -> None:
     print(f"Embeddings: {missing_faq} verified FAQ row(s) and {missing_chunks} fact row(s) still without one.")
 
 
-async def _warm(db, host_id) -> None:
+async def _warm(db, host_id, room_ids) -> None:
     from app.schemas.tool import SearchFaqArgs
     from app.services import tool_handlers
 
@@ -709,6 +739,10 @@ async def _warm(db, host_id) -> None:
         result = await tool_handlers.handle_search_faq(db, SearchFaqArgs(query=question), host_id, None)
         first = str(result).strip().splitlines()[0][:110] if str(result).strip() else ""
         print(f"  {question!r} -> {first}")
+    print("Room-type questions, with the room type chosen:")
+    for key, question in ROOM_QUESTIONS:
+        args = SearchFaqArgs(query=question, property_id=str(room_ids[key]))
+        print(f"  {question!r} ->\n{await tool_handlers.handle_search_faq(db, args, host_id, None)}")
 
 
 def main(argv: list[str] | None = None) -> int:

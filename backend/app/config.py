@@ -672,7 +672,8 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.5
     # Hard cap on the query-embedding call search_faq makes on the live call
     # path. On timeout/failure retrieval continues lexical-only -- it never
-    # falls back to model knowledge.
+    # falls back to model knowledge. The dev deploy waits 2.0 unless the env var
+    # says otherwise (_longer_kb_embedding_wait_on_dev).
     kb_embedding_timeout_seconds: float = 1.0
     # Diagnostic logging for test calls (docs/prompt-and-cold-start.md, Phase L). Both default OFF.
     # diagnostic_log_text: include the (digit-masked) first characters of a guest's question/place name in the
@@ -706,6 +707,12 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment.lower() == "production"
+
+    @model_validator(mode="after")
+    def _longer_kb_embedding_wait_on_dev(self) -> "Settings":
+        if self.environment.lower() in {"dev", "development"} and "kb_embedding_timeout_seconds" not in self.model_fields_set:
+            self.kb_embedding_timeout_seconds = 2.0
+        return self
 
     @model_validator(mode="after")
     def _refuse_placeholder_secrets_in_production(self) -> "Settings":

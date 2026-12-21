@@ -182,6 +182,9 @@ def _dates_known(slots: dict[str, Any]) -> bool:
 class ConversationState:
     selected_property_id: str | None = None
     selected_property_name: str | None = None
+    # The property the call was last about, whether it was priced/checked (lock_property) or only asked about
+    # (search_faq). escalate_to_host names it when the model names none.
+    last_discussed_property_id: str | None = None
 
     # Phase 1.1 -- populated from tool-call arguments as they're actually
     # supplied (check_calendar/get_pricing/negotiate_rate/update_lead/
@@ -458,6 +461,7 @@ class ConversationState:
         if not property_id:
             return
         self.selected_property_id = property_id
+        self.last_discussed_property_id = property_id
         if property_name:
             self.selected_property_name = property_name
         # A tool call naming a specific property is also evidence the guest

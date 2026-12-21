@@ -33,6 +33,7 @@ result_callback, so recording it just beforehand always beats any frame from
 that completion reaching the guard. See app/voice/property_recommendation_guard.py.
 """
 
+import asyncio
 import functools
 import re
 import uuid
@@ -40,6 +41,7 @@ from datetime import date
 from typing import Literal
 
 from pydantic import ValidationError
+from sqlalchemy import select
 
 from pipecat.frames.frames import FunctionCallResultProperties
 from pipecat.services.llm_service import FunctionCallParams
@@ -47,6 +49,7 @@ from loguru import logger
 from pipecat.transcriptions.language import Language
 
 from app.database import AsyncSessionLocal
+from app.models.property import Property
 from app.models.user import User
 from app.schemas.agent_config import AgentConfig
 from app.schemas.tool import (
@@ -81,7 +84,7 @@ from app.services.property.pitch_formatter import (
     render_recommendation_text,
 )
 from app.utils.dates import today_ist
-from app.voice import booking_readback, collect_gate
+from app.voice import booking_readback, collect_gate, escalation_summary
 from app.voice.conversation_state import ConversationState
 from app.voice.kb_grounding_guard import KnowledgeGroundingGuardProcessor
 from app.voice.property_recommendation_guard import PropertyRecommendationGuardProcessor
@@ -140,10 +143,9 @@ def _is_bookable(check_in: date | None) -> bool:
     return check_in is not None and check_in >= today_ist()
 
 
-def _recent_guest_texts(params: FunctionCallParams, limit: int = 3) -> list[str]:
-    """The guest's last few transcribed turns, newest first -- read only as
-    a deterministic backstop for budget_basis when the model leaves it
-    unset. Fails open to [] (e.g. no context on a test double)."""
+def _recent_guest_texts(params: FunctionCallParams, limit: int = 3, role: str = "user") -> list[str]:
+    """The guest's last few transcribed turns, newest first (role="assistant"
+    for Mira's own). Fails open to [] (e.g. no context on a test double)."""
     context = getattr(params, "context", None)
     try:
         messages = context.get_messages() if context is not None else []
@@ -151,7 +153,7 @@ def _recent_guest_texts(params: FunctionCallParams, limit: int = 3) -> list[str]
         return []
     texts: list[str] = []
     for message in reversed(messages):
-        if not isinstance(message, dict) or message.get("role") != "user":
+        if not isinstance(message, dict) or message.get("role") != role:
             continue
         content = message.get("content")
         if isinstance(content, list):
@@ -213,6 +215,8 @@ def build_voice_tools(
     even if the model doesn't parrot it back explicitly.
     """
     state = conversation_state or ConversationState()
+    # The model can fire two escalations at once; both would try to create the call's one lead and one ticket.
+    escalation_lock = asyncio.Lock()
     # Every tool below goes through app/voice/tool_contract.py's voice_tool:
     # validation against its own signature (the same source pipecat builds
     # the LLM schema from), exactly one structured result envelope, and
@@ -936,6 +940,19 @@ def build_voice_tools(
                 await _tag_warm_followup(db, [o["name"] for o in state.named_recommendations() if o.get("name")])
         await params.result_callback(result)
 
+    async def _room_under_discussion(db, guest_texts: list[str]) -> Property | None:
+        """The room the guest last named, else the one last discussed, else the call's own. This host's only."""
+        rooms = (await db.scalars(select(Property).where(Property.user_id == host_user_id))).all()
+        named = escalation_summary.room_named(guest_texts[:6], rooms)
+        if named is not None:
+            return await tool_handlers._get_property(db, str(named.id), host_user_id)
+        for candidate in (state.last_discussed_property_id, property_id):
+            if candidate:
+                found = await tool_handlers._get_property(db, str(candidate), host_user_id)
+                if found is not None:
+                    return found
+        return None
+
     @tool()
     async def escalate_to_host(
         params: FunctionCallParams,
@@ -963,8 +980,27 @@ def build_voice_tools(
         """
         if is_booking_request and await _readback_blocks(params):
             return
-        async with AsyncSessionLocal() as db:
+        guest_texts = _recent_guest_texts(params, limit=50)
+        mira_texts = _recent_guest_texts(params, limit=100, role="assistant")
+        reason = escalation_summary.drop_unheard(reason, mira_texts, guest_texts) or escalation_summary.DEFAULT_REASON
+        call_summary = escalation_summary.drop_unheard(call_summary, mira_texts, guest_texts) or None
+        async with escalation_lock, AsyncSessionLocal() as db:
             try:
+                if property_id:
+                    room = await tool_handlers._get_property(db, property_id, host_user_id)
+                else:
+                    room = await _room_under_discussion(db, guest_texts)
+                    property_id = str(room.id) if room is not None else None
+                built_summary = None
+                if call_summary is None:
+                    built_summary = escalation_summary.build(
+                        num_guests=state.slots.get("num_guests"),
+                        check_in=_parse_iso_date(state.slots.get("check_in")),
+                        check_out=_parse_iso_date(state.slots.get("check_out")),
+                        nights=state.slots.get("nights"),
+                        room_name=(room.spoken_name or room.display_name or room.name) if room is not None else None,
+                        guest_texts=guest_texts,
+                    )
                 args = EscalateToHostArgs(
                     property_id=property_id,
                     reason=reason,
@@ -973,7 +1009,12 @@ def build_voice_tools(
                     call_summary=call_summary,
                 )
                 result = await tool_handlers.handle_escalate_to_host(
-                    db, args, call_session_id, host_user_id, guest_profile_id=guest_profile_id
+                    db,
+                    args,
+                    call_session_id,
+                    host_user_id,
+                    guest_profile_id=guest_profile_id,
+                    built_summary=built_summary,
                 )
                 state.mark_escalated()
             except ValidationError as exc:
@@ -998,7 +1039,16 @@ def build_voice_tools(
         Args:
             reason: Why the guest wants to be transferred, if known.
         """
-        async with AsyncSessionLocal() as db:
+        # Falls back to an escalation that writes this reason on the call's ticket.
+        reason = (
+            escalation_summary.drop_unheard(
+                reason,
+                _recent_guest_texts(params, limit=100, role="assistant"),
+                _recent_guest_texts(params, limit=50),
+            )
+            or None
+        )
+        async with escalation_lock, AsyncSessionLocal() as db:
             try:
                 args = RequestHostTransferArgs(reason=reason)
                 result = await tool_handlers.handle_request_host_transfer(
@@ -1948,7 +1998,9 @@ def build_voice_tools(
 
             # Tells the knowledge grounding guard exactly which facts the agent
             # was handed -- everything it then says is checked against them.
-            def _on_result(_property, kb_result):
+            def _on_result(property_, kb_result):
+                if property_ is not None:
+                    state.last_discussed_property_id = str(property_.id)
                 if kb_grounding_guard is not None:
                     kb_grounding_guard.record_search(
                         kb_result.status,

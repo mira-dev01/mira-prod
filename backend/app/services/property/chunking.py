@@ -183,7 +183,27 @@ def _faq_facts(question: str, answer: str, source_ref: str) -> list[FactDraft]:
     ]
 
 
-def build_fact_chunks(property_, faq_entries, policies=None, *, speak_max_guests: bool = True) -> list[FactDraft]:
+_NUMBER_WORDS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
+
+
+def _bedroom_fact(property_) -> FactDraft | None:
+    """Says both "bedroom" and "room": guests ask for "two rooms" and mean bedrooms. Kept to this one sentence, not
+    a search synonym, so that "room service" does not start matching bedroom facts."""
+    count = property_.bedroom_count
+    if not count:
+        return None
+    name = property_.display_name or property_.name
+    plural = "" if count == 1 else "s"
+    word = _NUMBER_WORDS[count - 1] if count <= len(_NUMBER_WORDS) else str(count)
+    text = f"The {name} has {count} bedroom{plural} ({word} room{plural})."
+    if limit := property_.room_max_guests:
+        text += f" Each room takes up to {limit} guest{'' if limit == 1 else 's'}."
+    return FactDraft(text, "structured", "bedrooms")
+
+
+def build_fact_chunks(
+    property_, faq_entries, policies=None, *, speak_max_guests: bool = True, speak_bedrooms: bool = False
+) -> list[FactDraft]:
     """Every knowledge-base fact for one property, de-duplicated. faq_entries
     is the property's VERIFIED FaqEntry rows (any object with .id/.question/
     .answer); the legacy inline Property.faq JSON is folded in too. `policies`
@@ -250,6 +270,8 @@ def build_fact_chunks(property_, faq_entries, policies=None, *, speak_max_guests
         drafts.append(
             FactDraft(f"This property sleeps a maximum of {property_.max_guests} guests.", "structured", "max_guests")
         )
+    if speak_bedrooms and (bedrooms := _bedroom_fact(property_)):
+        drafts.append(bedrooms)
     if (property_.minimum_nights or 1) > 1:
         drafts.append(
             FactDraft(f"The minimum stay is {property_.minimum_nights} nights.", "structured", "minimum_nights")
@@ -371,11 +393,13 @@ async def sync_property_facts(db: AsyncSession, property_) -> int:
     from app.services import policy_service
 
     policies = await policy_service.effective_for_property(db, property_)
+    profile = await account_profiles.profile_for_user_id(db, property_.user_id)
     drafts = build_fact_chunks(
         property_,
         entries,
         policies,
-        speak_max_guests=(await account_profiles.profile_for_user_id(db, property_.user_id)).speaks_max_guests,
+        speak_max_guests=profile.speaks_max_guests,
+        speak_bedrooms=profile.states_bedroom_count,
     )
 
     existing = list(

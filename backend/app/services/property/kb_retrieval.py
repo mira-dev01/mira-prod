@@ -315,13 +315,15 @@ async def load_property_facts(db: AsyncSession, property_: Property, host_user_i
             ).all()
         )
         policies = await policy_service.effective_for_property(db, property_)
+        profile = await account_profiles.profile_for_user_id(db, property_.user_id)
         facts = [
             Fact(None, draft.text, draft.source_kind, draft.source_ref, draft.meta, None)
             for draft in build_fact_chunks(
                 property_,
                 entries,
                 policies,
-                speak_max_guests=(await account_profiles.profile_for_user_id(db, property_.user_id)).speaks_max_guests,
+                speak_max_guests=profile.speaks_max_guests,
+                speak_bedrooms=profile.states_bedroom_count,
             )
         ]
         await _schedule_lazy_sync(property_.id)
@@ -372,10 +374,10 @@ async def load_hotel_policy_facts(db: AsyncSession, user_id: uuid.UUID) -> list[
     seen: set[str] = set()
     facts: list[Fact] = []
     for row in rows:
-        key = row.source_ref or row.text
-        if key in seen:
+        # By text, not by policy id: a long policy is several rows under one id, and each piece must be kept.
+        if row.text in seen:
             continue
-        seen.add(key)
+        seen.add(row.text)
         facts.append(_fact_from_row(row))
     return facts
 

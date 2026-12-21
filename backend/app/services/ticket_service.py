@@ -43,9 +43,12 @@ async def open_ticket(
     call_session_id: uuid.UUID | None = None,
     notification_id: uuid.UUID | None = None,
     source: str = "tool",
+    merge: bool = False,
 ) -> Ticket | None:
     """Opens (or returns the existing) ticket. The same promise made twice in
     one call -- the model calling a tool again -- is one ticket, not two.
+    With merge, any open ticket of this kind from this call takes the new
+    summary and detail in, however differently it was worded.
     Returns None, never raises, if it cannot be saved."""
     saved = False
     try:
@@ -60,6 +63,20 @@ async def open_ticket(
         if user_id is None:
             logger.warning("open_ticket: no host to attach a %r ticket to; skipped", kind)
             return None
+
+        if call_session_id is not None and merge:
+            open_one = await db.scalar(
+                select(Ticket)
+                .where(Ticket.call_session_id == call_session_id, Ticket.kind == kind, Ticket.status == "open")
+                .order_by(Ticket.number)
+                .limit(1)
+            )
+            if open_one is not None:
+                _merge_into(open_one, summary, detail, urgency, property_id)
+                saved = True
+                await db.commit()
+                await db.refresh(open_one)
+                return open_one
 
         if call_session_id is not None:
             existing = await db.scalar(
@@ -95,6 +112,36 @@ async def open_ticket(
             await db.rollback()
         logger.exception("open_ticket failed for kind=%s call_session_id=%s", kind, call_session_id)
         return None
+
+
+def _merge_into(
+    ticket: Ticket, summary: str, detail: str | None, urgency: str, property_id: uuid.UUID | None
+) -> None:
+    """Adds a later escalation to the ticket: nothing already on it is lost, the urgency only goes up."""
+    if summary not in ticket.summary:
+        ticket.summary = f"{ticket.summary}; {summary}"[:255]
+    if detail and detail not in (ticket.detail or ""):
+        ticket.detail = f"{ticket.detail or ''}\n\n{detail}".strip()
+    if urgency in _URGENCIES and _URGENCIES.index(urgency) > _URGENCIES.index(ticket.urgency):
+        ticket.urgency = urgency
+    ticket.property_id = ticket.property_id or property_id
+
+
+async def already_raised(db: AsyncSession, call_session_id: uuid.UUID | None, reason: str) -> bool:
+    """Whether an escalation with this reason is already on a ticket from this call. Read from the detail: a
+    merged ticket's one-line summary holds several reasons and can be cut short."""
+    if call_session_id is None:
+        return False
+    found = await db.scalar(
+        select(Ticket.id)
+        .where(
+            Ticket.call_session_id == call_session_id,
+            Ticket.kind == "escalation",
+            Ticket.detail.contains(reason, autoescape=True),
+        )
+        .limit(1)
+    )
+    return found is not None
 
 
 async def list_tickets(

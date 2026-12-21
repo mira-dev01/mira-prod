@@ -74,11 +74,13 @@ async def audit_property(db: AsyncSession, property_: Property, siblings: list[P
             )
         ).all()
     )
+    profile = await account_profiles.profile_for_user_id(db, property_.user_id)
     expected = chunking.build_fact_chunks(
         property_,
         faqs,
         effective,
-        speak_max_guests=(await account_profiles.profile_for_user_id(db, property_.user_id)).speaks_max_guests,
+        speak_max_guests=profile.speaks_max_guests,
+        speak_bedrooms=profile.states_bedroom_count,
     )
     expected_texts = {d.text for d in expected}
     expected_policy_refs = {d.source_ref for d in expected if d.source_kind == "policy"}

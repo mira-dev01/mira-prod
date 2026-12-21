@@ -24,6 +24,8 @@ class Profile:
     # Whether a property's max_guests is spoken (as a fact, and as "sleeps N" in the Lead Agent's list). A hotel
     # does not say it until the occupancy of each room type is confirmed.
     speaks_max_guests: bool = True
+    # Whether a property's bedroom_count (and per-room guest limit, if on file) is stated as a knowledge-base fact.
+    states_bedroom_count: bool = False
     # Whether an in-stay request may be handed to ANY caretaker the host has, not only one set up on the room type
     # the call is about (a hotel call is rarely tied to one room type).
     hotel_wide_caretaker: bool = False
@@ -31,7 +33,10 @@ class Profile:
 
 _PROFILES: dict[str, Profile] = {
     STR_HOST: Profile(STR_HOST),
-    HOTEL: Profile(HOTEL, quote_note="excluding tax", speaks_max_guests=False, hotel_wide_caretaker=True),
+    HOTEL: Profile(
+        HOTEL, quote_note="excluding tax", speaks_max_guests=False, states_bedroom_count=True,
+        hotel_wide_caretaker=True,
+    ),
 }
 
 
