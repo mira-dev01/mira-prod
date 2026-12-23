@@ -26,6 +26,7 @@ Run (the local .env says ENVIRONMENT=production, which the app refuses to start 
 
 import argparse
 import asyncio
+import os
 import sys
 from dataclasses import dataclass
 
@@ -38,6 +39,10 @@ from app.config import settings
 
 # The dev database's project reference (Supabase). The production database is Neon.
 DEV_DB_MARKERS = ("xhxwxuhsunkbhtzfvhwr",)
+# Extra non-production databases the seed may write to, named on purpose by whoever runs it (comma-separated project
+# references), e.g. SEED_ALLOWED_DB_MARKERS=clmnxkrtktnkzpmjiesw for the mira-sales staging database. Neon (production)
+# is refused no matter what this says.
+_ENV_MARKERS_VAR = "SEED_ALLOWED_DB_MARKERS"
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 
@@ -54,7 +59,8 @@ def check_database_is_dev(database_url: str) -> str:
         raise RefusedDatabase(f"Refusing to run: {host} is a Neon (production) database.")
     if host in LOCAL_HOSTS:
         return shown
-    if any(marker in shown for marker in DEV_DB_MARKERS):
+    extra = tuple(m.strip() for m in os.environ.get(_ENV_MARKERS_VAR, "").split(",") if m.strip())
+    if any(marker in shown for marker in DEV_DB_MARKERS + extra):
         return shown
     raise RefusedDatabase(f"Refusing to run: {host or 'this database'} is not the dev database or localhost.")
 
