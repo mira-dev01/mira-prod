@@ -71,3 +71,17 @@ def test_ci_pytest_reports_every_failure():
     assert "--continue-on-collection-errors" in code
     assert "--maxfail" not in code
     assert not re.search(r"pytest[^\n]* -x\b", code)
+
+
+def test_ci_defines_frontend_checks():
+    assert _has_job("frontend-tsc")
+    assert _has_job("frontend-lint")
+    assert _has_job("frontend-knip")
+
+
+def test_ci_frontend_installs_with_npm_ci():
+    code = _code()
+    assert "npm ci" in code
+    assert "npm install" not in code  # npm install can rewrite package-lock.json inside CI
+    assert "--max-old-space-size" in code  # knip ran out of memory without it
+    assert "knip@6.55.0" in code  # pinned: knip is not a project dependency
