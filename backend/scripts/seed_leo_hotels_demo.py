@@ -1,4 +1,8 @@
-"""Seeds a demo HOTEL host: The Leo Hotels, Mussoorie (theleohotels.com), one Property per room type.
+"""NOTE: this FULL seed creates the host and properties and OVERWRITES existing FAQ rows. For a staging or client database use
+scripts/add_leo_faqs_if_missing.py instead (adds only what is missing, never overwrites). Kept for a blank demo database and
+as the source of Leo's facts.
+
+Seeds a demo HOTEL host: The Leo Hotels, Mussoorie (theleohotels.com), one Property per room type.
 
 What goes in, and how it is labelled (the label is FaqEntry.verified_by):
   site:<url>        read from Leo's own website. Spoken.
