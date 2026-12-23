@@ -887,23 +887,6 @@ export type PaymentStateKey =
   | "expired"
   | "cancelled";
 
-export type ActiveBookingPayment = {
-  state: PaymentStateKey;
-  label: string;
-  tone: "neutral" | "pending" | "progress" | "destructive" | "orange" | "live";
-  payment_down: boolean;
-  amount_due: number | null;
-  total_amount: number | null;
-  balance: number | null; // still to pay after a part payment
-  balance_due_on: string | null;
-  paid_at: string | null;
-  link_sent_at: string | null;
-  hold_expires_at: string | null;
-  short_url: string | null;
-  stay_code: string | null;
-  request_id: string | null;
-};
-
 export type ActiveBookingActivity = { id: string; message: string; urgency: string; created_at: string };
 
 export type ActiveBooking = {
@@ -920,9 +903,6 @@ export type ActiveBooking = {
   num_guests: number | null;
   // checked_out: the stay is over but the guest still has an open ticket.
   phase: "upcoming" | "in_stay" | "checked_out";
-  early_checkin: boolean; // paid for an early check-in (the stay started before the property's usual time)
-  late_checkout: boolean; // paid for a late check-out (the stay runs past the property's usual time)
-  payment: ActiveBookingPayment;
   activity_count: number; // unread requests that are not a ticket
   activities: ActiveBookingActivity[];
   ticket_count: number;
@@ -930,8 +910,7 @@ export type ActiveBooking = {
 };
 
 export type ActiveBookingsOut = {
-  active_when: ActiveWhen;
-  payment_down: boolean;
+  enabled: boolean; // false when the in-stay service is off for this account
   unread_activity: number;
   booked_open_tickets: number;
   in_stay: ActiveBooking[]; // checked-in guests first, then checked-out guests that still have an open ticket

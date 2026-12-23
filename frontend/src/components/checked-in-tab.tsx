@@ -10,7 +10,7 @@ import { ListRow, ListRowFooter, ListRowHeader } from "@/components/ui/list-row"
 import { Skeleton } from "@/components/ui/skeleton";
 import { Cell, CellTitle, Sheet, Toolbar } from "@/components/ui/sheet";
 import { StatusChip } from "@/components/status-chip";
-import { GuestStayDialog, clock, day, paymentLine } from "@/components/guest-stay-dialog";
+import { GuestStayDialog, clock, day } from "@/components/guest-stay-dialog";
 import { TicketCard } from "@/components/ticket-card";
 import { TicketTranscriptPanel } from "@/components/ticket-transcript-panel";
 import { WhatsAppButton } from "@/components/whatsapp-button";
@@ -21,7 +21,6 @@ import { formatLeadTimestamp } from "@/lib/leads";
 import { isBrowserTestIdentity } from "@/lib/utils";
 import type { ActiveBooking, TicketOut } from "@/lib/types";
 
-const WHEN_LABEL = { confirmed: "Booked when confirmed", paid: "Booked when paid", link_sent: "Booked when the link is sent" };
 
 function GuestRow({
   booking,
@@ -38,7 +37,6 @@ function GuestRow({
 }) {
   const [busy, setBusy] = useState(false);
   const phone = isBrowserTestIdentity(booking.phone) ? null : booking.phone;
-  const line = paymentLine(booking.payment);
 
   async function markSeen() {
     setBusy(true);
@@ -67,11 +65,7 @@ function GuestRow({
           >
             {booking.guest_name ?? "Unknown guest"}
           </button>
-          <StatusChip status={booking.payment.label} tone={booking.payment.tone} className="normal-case" />
-          {booking.payment.payment_down && <StatusChip status="Payment down" tone="destructive" className="normal-case" />}
           {booking.phase === "checked_out" && <StatusChip status="Checked out" tone="neutral" className="normal-case" />}
-          {booking.early_checkin && <StatusChip status="Early check-in" tone="progress" className="normal-case" />}
-          {booking.late_checkout && <StatusChip status="Late check-out" tone="progress" className="normal-case" />}
           <ActivityBadge count={booking.activity_count + booking.ticket_count} noun="item" />
         </div>
         <span className="text-sm whitespace-nowrap">
@@ -88,12 +82,9 @@ function GuestRow({
         )}
         {booking.num_guests !== null && <span>{booking.num_guests} guests</span>}
         {booking.phase === "in_stay" && booking.check_out_at && <span>checks out {clock(booking.check_out_at)} on {day(booking.check_out)}</span>}
-        {booking.phase === "in_stay" && booking.early_checkin && booking.check_in_at && <span>checked in {clock(booking.check_in_at)}</span>}
         {booking.phase === "upcoming" && booking.check_in_at && <span>checks in {clock(booking.check_in_at)}</span>}
         {phone && <span>{phone}</span>}
       </div>
-
-      {line && <p className="text-sm">{line}</p>}
 
       {booking.activities.length > 0 && (
         <ul className="space-y-1.5 border-l-2 border-primary pl-3">
@@ -118,18 +109,6 @@ function GuestRow({
       )}
 
       <ListRowFooter className="flex-wrap justify-end gap-2 pt-1" onClick={(e) => e.stopPropagation()}>
-        {booking.payment.short_url && (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              void navigator.clipboard?.writeText(booking.payment.short_url!);
-              toast.success("Payment link copied");
-            }}
-          >
-            Copy payment link
-          </Button>
-        )}
         {booking.activity_count > 0 && (
           <Button size="sm" disabled={busy} onClick={markSeen}>
             Mark seen
@@ -178,11 +157,10 @@ function Section({
 
 /**
  * Leads -> Checked-in: the booked guests who are in their stay (the ones leaving soonest first), then the upcoming
- * ones soonest first, each with how they have paid, any requests they have made and the tickets raised for them. A
- * guest is checked in from the property's own check-in time (or earlier, if they paid for an early check-in) until
- * its check-out time (or later, for a paid late check-out); one who has left but still has an open ticket stays,
- * marked "Checked out", until it is done. A guest is booked by the host's own rule (Agent -> Payments), and the same
- * guest shows as closed in Active leads: it is the same lead.
+ * ones soonest first, each with any requests they have made and the tickets raised for them. A guest is checked in
+ * from the property's own check-in time until its check-out time; one who has left but still has an open ticket
+ * stays, marked "Checked out", until it is done. A guest is a lead the host closed, so the same guest shows as closed
+ * in Active leads. Part of the opt-in in-stay service: when it is off, the tab says so.
  */
 export function CheckedInTab() {
   const { data, loading, refetch } = useAsync(() => api.activeBookings.list(), []);
@@ -210,8 +188,7 @@ export function CheckedInTab() {
       <Sheet>
         <Toolbar className="justify-between">
           <div className="flex flex-wrap items-center gap-2">
-            {data && <span className="text-sm text-muted-foreground">{WHEN_LABEL[data.active_when]}</span>}
-            {data?.payment_down && <StatusChip status="Payment down: payments cannot be checked right now" tone="destructive" className="normal-case" />}
+            <span className="text-sm text-muted-foreground">Guests whose booking the host has closed</span>
           </div>
           <div className="flex items-center gap-2">
             <Button
@@ -233,6 +210,12 @@ export function CheckedInTab() {
         {loading && !data ? (
           <Cell>
             <Skeleton className="h-48 w-full" />
+          </Cell>
+        ) : data && !data.enabled ? (
+          <Cell>
+            <p className="text-sm text-muted-foreground">
+              In-stay requests are switched off for this account. Turn on &quot;In-stay requests (Checked-in)&quot; under Settings -&gt; Features &amp; modules to keep a tally of guests and their requests here.
+            </p>
           </Cell>
         ) : data ? (
           <>

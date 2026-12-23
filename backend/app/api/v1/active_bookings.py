@@ -1,4 +1,4 @@
-"""Leads -> Active bookings: the booked guests (upcoming and in stay), their payment status, and the number of
+"""Leads -> Active bookings: the booked guests (upcoming and in stay) and the number of
 requests from them the host has not seen yet. See app/services/active_booking_service.py."""
 
 import uuid

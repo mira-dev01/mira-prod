@@ -19,9 +19,6 @@ import type {
   AgentConfig,
   AgentConfigOut,
   AgentTestStatus,
-  BillingTemplateName,
-  BillingView,
-  PaymentRequestOut,
   PolicyOut,
   PolicyOverview,
   PolicyUpload,
@@ -68,8 +65,6 @@ import type {
   PropertyUpdate,
   ReconciliationQueue,
   RecoveryAnalytics,
-  TechnicianCreate,
-  TechnicianOut,
   TransferNumberGroup,
   UserOut,
   UserUpdate,
@@ -366,12 +361,6 @@ export const api = {
       request<NegotiationRuleOut>(`/negotiation-rules/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
     remove: (id: string) => request<void>(`/negotiation-rules/${id}`, { method: "DELETE" }),
   },
-  technicians: {
-    list: () => request<TechnicianOut[]>("/technicians"),
-    create: (data: TechnicianCreate) =>
-      request<TechnicianOut>("/technicians", { method: "POST", body: JSON.stringify(data) }),
-    remove: (id: string) => request<void>(`/technicians/${id}`, { method: "DELETE" }),
-  },
   notifications: {
     list: () => request<NotificationOut[]>("/notifications"),
     markRead: (id: string) => request<NotificationOut>(`/notifications/${id}/read`, { method: "POST" }),
@@ -462,12 +451,6 @@ export const api = {
     setStatus: (id: string, status: TicketStatus) =>
       request<TicketOut>(`/tickets/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
   },
-  // Spacez only: the team's yes / no on a guest's early check-in / late check-out request (a "stay_request"
-  // ticket). Yes sends the guest a payment link for the flat fee on WhatsApp; no tells them the team can't.
-  spacezStayRequests: {
-    approve: (ticketId: string) => request<{ status: string }>(`/spacez/stay-requests/${ticketId}/approve`, { method: "POST" }),
-    decline: (ticketId: string) => request<{ status: string }>(`/spacez/stay-requests/${ticketId}/decline`, { method: "POST" }),
-  },
   policies: {
     overview: () => request<PolicyOverview>("/policies"),
     create: (data: { topic: string; text: string; title?: string; property_id?: string | null }) =>
@@ -502,26 +485,6 @@ export const api = {
     testStatus: () => request<AgentTestStatus>("/agent-config/test-status"),
     update: (data: AgentConfigUpdate) =>
       request<AgentConfigOut>("/agent-config", { method: "PUT", body: JSON.stringify(data) }),
-    setPaymentOverride: (propertyId: string, data: Partial<AgentConfig["payment"]>) =>
-      request<AgentConfigOut>(`/agent-config/properties/${propertyId}/payment`, { method: "PUT", body: JSON.stringify(data) }),
-    clearPaymentOverride: (propertyId: string) =>
-      request<AgentConfigOut>(`/agent-config/properties/${propertyId}/payment`, { method: "DELETE" }),
-  },
-  billing: {
-    get: () => request<BillingView>("/billing"),
-    connectRazorpay: (keyId: string, keySecret: string) =>
-      request<BillingView>("/billing/razorpay", { method: "PUT", body: JSON.stringify({ key_id: keyId, key_secret: keySecret }) }),
-    disconnectRazorpay: () => request<BillingView>("/billing/razorpay", { method: "DELETE" }),
-    saveTemplate: (name: BillingTemplateName, text: string) =>
-      request<BillingView>(`/billing/templates/${name}`, { method: "PUT", body: JSON.stringify({ text }) }),
-    approveTemplate: (name: BillingTemplateName) => request<BillingView>(`/billing/templates/${name}/approve`, { method: "POST" }),
-    resetTemplate: (name: BillingTemplateName) => request<BillingView>(`/billing/templates/${name}`, { method: "DELETE" }),
-    setNotifyHost: (enabled: boolean) =>
-      request<BillingView>("/billing/notify-host", { method: "PUT", body: JSON.stringify({ enabled }) }),
-  },
-  payments: {
-    list: () => request<PaymentRequestOut[]>("/payments"),
-    cancel: (id: string) => request<{ cancelled: boolean }>(`/payments/${id}/cancel`, { method: "POST" }),
   },
   faqGaps: {
     list: (params?: { propertyId?: string; startDate?: string; endDate?: string }) =>

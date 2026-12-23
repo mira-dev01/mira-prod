@@ -6,7 +6,6 @@ from datetime import datetime, timedelta, timezone
 from app.models.booking import Booking
 from app.models.guest_profile import GuestProfile
 from app.models.lead import Lead
-from app.models.payment import PaymentRequest
 from app.models.user import User
 from app.services import guest_booking_service, pricing_engine
 from app.utils.dates import today_ist
@@ -138,7 +137,7 @@ async def test_a_name_that_matches_is_not_a_stay_only_the_phone_is(test_user, db
     assert (await guest_booking_service.completed_stays(db_session, test_user.id, PHONE)).count == 0
 
 
-async def test_a_closed_lead_counts_only_with_a_paid_payment_or_a_calendar_block(
+async def test_a_closed_lead_counts_only_with_a_calendar_block(
     test_user, test_property, db_session
 ):
     def closed(days_ago):
@@ -151,22 +150,9 @@ async def test_a_closed_lead_counts_only_with_a_paid_payment_or_a_calendar_block
             properties_discussed=["Test Villa"],
         )
 
-    merely_closed, paid, blocked = closed(10), closed(40), closed(70)
-    db_session.add_all([merely_closed, paid, blocked])
+    merely_closed, also_closed, blocked = closed(10), closed(40), closed(70)
+    db_session.add_all([merely_closed, also_closed, blocked])
     await db_session.commit()
-    db_session.add(
-        PaymentRequest(
-            user_id=test_user.id,
-            property_id=test_property.id,
-            lead_id=paid.id,
-            check_in=paid.check_in,
-            check_out=paid.check_out,
-            total_amount=1000,
-            amount_due=1000,
-            hold_expires_at=datetime.now(timezone.utc),
-            status="paid",
-        )
-    )
     db_session.add(
         Booking(
             property_id=test_property.id,
@@ -179,7 +165,7 @@ async def test_a_closed_lead_counts_only_with_a_paid_payment_or_a_calendar_block
 
     stays = await guest_booking_service.completed_stays(db_session, test_user.id, PHONE)
 
-    assert stays.count == 2  # the enquiry the host merely closed is not a stay
+    assert stays.count == 1  # only the calendar-blocked stay counts; a closed enquiry is not a stay
 
 
 async def test_no_usable_phone_is_no_stays_and_never_raises(test_user, db_session):

@@ -599,7 +599,6 @@ class ConversationState:
         is_estimate: bool = False,
         stay_scope: str | None = None,
         rooms: int | None = None,
-        bill: dict | None = None,
         num_guests: int | None = None,
         advance: int | float | None = None,
         balance: int | float | None = None,
@@ -623,9 +622,6 @@ class ConversationState:
             # the whole property (every quote before this existed).
             "stay_scope": stay_scope,
             "rooms": rooms,
-            # The line-by-line bill when the villa has full booking terms (None otherwise): what
-            # send_payment_link turns into the amount, the split and the confirmation message.
-            "bill": bill,
             # What the booking readback (app/voice/booking_readback.py) states back to the guest. The advance and
             # balance are worked out in code (app/services/quote_money.py); None when the host defines none.
             "num_guests": num_guests,

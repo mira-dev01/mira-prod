@@ -27,7 +27,7 @@ from app.models.guest_profile import GuestProfile
 from app.services.amenity_taxonomy import NOTABLE_AMENITY_TAGS
 from app.services.call_service import BROWSER_TEST_CALLER_NUMBER
 from app.schemas.agent_config import AgentConfig
-from app.prompts import greetings, spacez_prompt
+from app.prompts import greetings
 from app.services import account_profiles, agent_config_service, notification_preferences_service, stay_scope
 from app.services import guest_facts
 from app.services.guest_booking_service import REPEAT_GUEST_MIN_COMPLETED_STAYS, BookingMatch, CompletedStays
@@ -266,7 +266,7 @@ GOLDEN_RULES = f"""Golden rules:
 - Never negotiate rates yourself outside the negotiate_rate tool, and never promise discounts.
 - Never promise the guest anything will happen after the call -- that the host will call or message them,
   that something will be sent, that someone will come and fix it -- unless you have just made the tool call
-  that records it (escalate_to_host, request_host_transfer, dispatch_technician, send_photos, send_whatsapp).
+  that records it (escalate_to_host, request_host_transfer, send_photos, send_whatsapp).
   If none of those fits, escalate_to_host first, then say it. A promise nothing has recorded is a promise
   the host never hears about.
 - Pricing order matters: always quote get_pricing with apply_discounts left false first and give the
@@ -287,6 +287,9 @@ GOLDEN_RULES = f"""Golden rules:
   get_pricing with requested_early_checkin/requested_late_checkout set true so any host-configured fee is
   included in the quote. Never mention or quote an early check-in/late checkout fee unless the guest
   actually asked about it -- it is never volunteered upfront alongside the standard price.
+  Early check-in / late check-out policy and pricing live in the property's FAQ (the host adds them to the knowledge
+  base): when the quote has no such fee, answer from search_faq and pitch the host's stated price or terms; if the
+  FAQ has nothing, say the host will confirm. Mira never takes payment or confirms the request itself.
 - If a stay comes in under a minimum-nights requirement (get_pricing/check_calendar will tell you if one
   applies, which may be stricter on weekends than on weekdays), say so plainly and ask if a longer stay
   would work -- never round down or book around it yourself.
@@ -353,15 +356,8 @@ GOLDEN_RULES = f"""Golden rules:
   for a future date); low = informational, no action needed soon (a comment, a minor preference noted
   for the host's awareness). Never default to high/emergency just to seem responsive -- an inflated
   urgency on every escalation makes the real ones harder for the host to spot.
-- For simple in-stay requests you can resolve on the call -- extra towels, toiletries, extra pillows,
-  cleaning supplies, or any other minor housekeeping ask, as well as physical/maintenance issues
-  (plumbing, electrical, AC, wifi, lock) -- call dispatch_technician instead of escalate_to_host. Use
-  the matching issue_type for a maintenance issue, or "general" for anything else (towels, housekeeping,
-  amenity requests). It notifies the property's on-call technician/caretaker directly and resolves the
-  request right there -- never say you're looping in the host for these; say something like "I've let
-  the caretaker know, they'll take care of it shortly." Only fall back to escalate_to_host if
-  dispatch_technician's own result says no one is on file for that property -- it tells you when that
-  happens.
+- Maintenance and housekeeping requests from someone already staying (plumbing, electrical, AC, wifi, lock, towels) are
+  not something Mira fixes: log it with escalate_to_host at the right urgency and tell the guest the host has been told.
 - After escalating, stay on the line and keep helping. Escalation sends a notification to the host —
   it does not end the call. Continue answering questions, sharing property info, and collecting lead
   details as normal. Never say "the host will be in touch" more than once, and never refuse to answer
@@ -846,14 +842,14 @@ Capabilities:
   answer only from what it returns -- never from your own knowledge of the area. If it doesn't cover
   the specific thing asked, follow the KNOWLEDGE BOUNDARY rule instead of guessing.
 - If the guest reports an urgent issue (no water, no AC, lockout, safety concern), use escalate_to_host
-  or dispatch_technician as appropriate -- do not try to resolve physical issues yourself.
+  -- do not try to resolve physical issues yourself.
 - For WhatsApp confirmations the guest asks for, use send_whatsapp.
 - Do NOT call recommend_properties on this call. This call is already about one specific property
   (given below) -- recommend_properties searches the host's entire portfolio and would surface other,
   unrelated properties to a guest who has already called about this one.
 - This call is already about one specific property, so there's rarely a reason to actively ask for the
   guest's name or phone number -- the caller's own number (see below, when known) already covers
-  send_whatsapp/escalate_to_host/dispatch_technician. Only ask for a phone number when none is known
+  send_whatsapp/escalate_to_host. Only ask for a phone number when none is known
   yet and the guest needs something sent or an issue escalated, and only ask for their name when it
   would genuinely help (e.g. a booking modification, an escalation, or if they want to be addressed by
   name) -- never as a routine opener. If either is volunteered unprompted, the golden rule above about
@@ -959,7 +955,7 @@ Stay options (for any property marked as rented both as the entire place and by 
 - Find out what they are coming for and how many people. A party, celebration, event or a group too big for the rooms alone -> recommend the ENTIRE PLACE at its price. A night stay for a few people -> recommend the number of ROOMS they need at the room price. Do not push rooms for a party. If you don't know yet, ask which it is before quoting.
 - Always pass stay_scope ("entire_place" or "rooms", plus rooms) to check_calendar, get_pricing and negotiate_rate for what the guest is actually booking, and say which one a price is for. A quote is for one way of booking only.
 - If check_calendar says there is a temporary hold on the entire place because of someone's room booking, tell the guest exactly that -- there is a temporary hold on this booking while the host resolves the overlap, and they will be updated. Never say who has the rooms, never promise those dates, and don't offer a payment link for them.
-- Payment links are not available for room bookings: say the host will confirm the room booking and send payment details, and make sure the host knows.
+- Mira does not take payment: say the host will confirm the room booking and send payment details, and make sure the host knows.
 """
 
 
@@ -970,7 +966,6 @@ def build_system_prompt(
     active_booking: BookingMatch | None = None,
     caller_phone: str | None = None,
     repeat_guest_discount: bool = False,
-    payments_enabled: bool = False,
     completed_stays: int = 0,
     relationship: Relationship | None = None,
 ) -> str:
@@ -1009,12 +1004,6 @@ def build_system_prompt(
     # must come from the knowledge base" unenforceable. Verified FAQ rows are
     # indexed as facts instead (chunking.build_fact_chunks).
 
-    payment_section = _payment_section(payments_enabled)
-    if payment_section:
-        sections.append(payment_section)
-    # Spacez only (empty for any other property): how to quote, coupons, early check-in / late check-out.
-    if spacez_text := spacez_prompt.spacez_section([property_]):
-        sections.append(spacez_text)
     # HOTEL PROFILE only (empty for every other host): the hotel's rules, in place of "property" wording.
     if hotel_text := account_profiles.prompt_section(host):
         sections.append(hotel_text)
@@ -1184,7 +1173,7 @@ def _caller_phone_section(caller_phone: str | None) -> str:
     who says "send it to the number I'm calling from" should never be asked
     to recite digits for that. `app/voice/tools.py`'s build_voice_tools also
     falls back to this same number in code for send_whatsapp/send_photos/
-    escalate_to_host/dispatch_technician/update_lead if the model doesn't
+    escalate_to_host/update_lead if the model doesn't
     pass a phone explicitly -- this prompt section is what lets the model
     *say* something coherent about it (e.g. "I'll send those to the number
     you're calling from") rather than silently using it. Returns "" for a
@@ -1194,7 +1183,7 @@ def _caller_phone_section(caller_phone: str | None) -> str:
         return ""
     return (
         f"\nThe caller's own phone number is already known from the call itself: {caller_phone}. For "
-        "send_whatsapp/escalate_to_host/dispatch_technician, use this directly whenever the guest "
+        "send_whatsapp/escalate_to_host, use this directly whenever the guest "
         "wants something sent to \"this number\" or \"the number I'm calling from\" -- never ask them to say "
         "or repeat their number aloud for that. For send_photos specifically, and for update_lead / booking, "
         "don't assume this number silently -- offer it back and let the guest confirm it's their WhatsApp "
@@ -1635,39 +1624,6 @@ def _hot_lead_section(config: AgentConfig) -> str:
     )
 
 
-def _payment_section(payments_enabled: bool) -> str:
-    """Only when the call has the send_payment_link tool (payment_service.
-    payments_enabled_for: Razorpay connected and the capability on): otherwise
-    the agent must not mention online payment at all. Deliberately states no
-    amount, duration or policy -- the tool's own result is the only source."""
-    if not payments_enabled:
-        return ""
-    return (
-        "\nTaking a booking payment (send_payment_link):\n"
-        "- Once you have quoted a price for exact dates and the guest has AGREED to it and wants to book, offer to "
-        "send a payment link on WhatsApp, then call send_payment_link. You cannot set the amount or dates: the tool "
-        "uses the price you quoted. Do not call it for a rough or vague timeline, or before the guest has agreed.\n"
-        "- After it succeeds, tell the guest only what the tool result says: the amount, that the link is on WhatsApp, "
-        "and how long their dates are held. Never read the link out. Never ask for card, UPI or bank details on the call.\n"
-        "- If the tool says the dates are on hold for another guest, say exactly that, give only the update the tool "
-        "allows, and never promise the dates or name the other guest.\n"
-        "- If the tool asks you for the guest's full name, mobile number, email, the purpose of the stay or how they want to "
-        "pay (in full or split), ask for exactly that, one thing at a time, and call it again. Offer the two ways to pay "
-        "only when the price you quoted offered both, and never choose for the guest.\n"
-        "- A booking is closed ONLY when get_payment_status says PAID. Until then never say the booking is confirmed, done, "
-        "locked in or that you have received the payment -- not after sending the link, not when the guest says they have "
-        "paid. Call get_payment_status when they say they paid or ask, and say only what it tells you.\n"
-        "- If the payment did not go through, stay calm: say what the tool says, that their dates are still held, and that "
-        "they can try the same link again. If the guest says the payment failed, an error showed, or they closed the page, call "
-        "get_payment_status with guest_says_payment_failed=true: the same link is sent to them again on WhatsApp. If you cannot "
-        "check the payment, say you cannot see it right now and the team will "
-        "confirm it, and log it with escalate_to_host. Never guess either way.\n"
-        "- When it says PAID, tell the guest the payment went through and the booking is confirmed, mention the confirmation "
-        "on WhatsApp, and read out the stay code if it gives one (letters first, then the digits, slowly).\n"
-        "- Do not discuss refunds or cancellation terms unless search_faq returns them."
-    )
-
-
 def _gathering_section(has_party_rules: bool) -> str:
     """Only when the host has set party/event rules on at least one property.
     Says WHEN to ask about the occasion and what to do with the answer -- never
@@ -1697,7 +1653,6 @@ def build_lead_system_prompt(
     active_booking: BookingMatch | None = None,
     caller_phone: str | None = None,
     repeat_guest_discount: bool = False,
-    payments_enabled: bool = False,
     has_party_rules: bool = False,
     completed_stays: int = 0,
     relationship: Relationship | None = None,
@@ -1709,7 +1664,7 @@ def build_lead_system_prompt(
     host_name = user.name or "this host"
     sections = [LEAD_AGENT_INSTRUCTIONS.format(host_name=host_name), _today_anchor()]
     agent_config = agent_config_service.get_config(user)
-    for section in (_collect_section(agent_config), _hot_lead_section(agent_config), _payment_section(payments_enabled)):
+    for section in (_collect_section(agent_config), _hot_lead_section(agent_config)):
         if section:
             sections.append(section)
     sections.extend(_persona_and_escalation_sections(user))
@@ -1759,9 +1714,6 @@ def build_lead_system_prompt(
             gathering_section = _gathering_section(has_party_rules)
             if gathering_section:
                 sections.append(gathering_section)
-        # Spacez only (empty unless the host has a villa with booking terms).
-        if spacez_text := spacez_prompt.spacez_section(properties):
-            sections.append(spacez_text)
         # HOTEL PROFILE only (empty for every other host): one hotel, room types, rates excluding tax.
         if hotel_text := account_profiles.prompt_section(user):
             sections.append(hotel_text)

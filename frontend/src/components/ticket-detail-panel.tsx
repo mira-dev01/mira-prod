@@ -6,7 +6,6 @@ import { Check } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { RightPanel } from "@/components/ui/right-panel";
-import { SpacezStayRequestActions } from "@/components/spacez-stay-request-actions";
 import { StatusChip } from "@/components/status-chip";
 import { KIND_LABEL, PHASE_LABEL, ResolutionTimer } from "@/components/ticket-card";
 import { TicketTranscript } from "@/components/ticket-transcript-panel";
@@ -109,9 +108,7 @@ export function TicketDetailPanel({
           </dl>
 
           <div className="flex flex-wrap justify-end gap-2">
-            {ticket.status === "open" && ticket.kind === "stay_request" ? (
-              <SpacezStayRequestActions ticketId={ticket.id} onAnswered={onChanged} />
-            ) : ticket.status === "open" ? (
+            {ticket.status === "open" ? (
               <>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => setStatus("dismissed")}>
                   Dismiss

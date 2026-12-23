@@ -10,7 +10,7 @@ Run: python -m scripts.seed_demo_data
 """
 
 import asyncio
-from datetime import date, timedelta
+from datetime import date
 
 from sqlalchemy import select
 
@@ -19,7 +19,6 @@ from app.database import AsyncSessionLocal
 from app.models.booking import Booking
 from app.models.notification import Notification
 from app.models.property import Property
-from app.models.technician import Technician
 from app.models.user import User
 
 DEMO_EMAIL = "demo@pauseprojectsgoa.com"
@@ -122,18 +121,7 @@ async def seed_bookings(db, property_: Property, windows: list[tuple[date, date]
     await db.commit()
 
 
-async def seed_technicians(db, property_: Property) -> None:
-    existing = await db.scalar(select(Technician).where(Technician.property_id == property_.id))
-    if existing is not None:
-        return
-    db.add_all(
-        [
-            Technician(property_id=property_.id, name="Ramesh (General Handyman)", specialty="general", phone="+919800000001", rating=4.7),
-            Technician(property_id=property_.id, name="Suresh (Electrician/AC)", specialty="electrical", phone="+919800000002", rating=4.5),
-            Technician(property_id=property_.id, name="Goa Wifi Support", specialty="wifi", phone="+919800000003", rating=4.8),
-        ]
-    )
-    await db.commit()
+
 
 
 async def seed_sample_notifications(db, properties: list[Property]) -> None:
@@ -162,7 +150,6 @@ async def main() -> None:
         for index, (name, base_price) in enumerate(PROPERTIES.items(), start=1):
             property_ = await get_or_create_property(db, user, index, name, base_price)
             await seed_bookings(db, property_, reanchored[name])
-            await seed_technicians(db, property_)
             properties.append(property_)
             print(f"  seeded property: {property_.name} (₹{base_price}/night, {property_.exophone})")
 

@@ -195,7 +195,7 @@ def optional_only_destination(monkeypatch):
     """No real destination depends solely on an optional capability today
     (every page has a core capability or an independent purpose), so
     exercise reconciliation with one that does."""
-    dest = NavDestination("tech_page", "Technicians", "/dashboard/technicians", ("technician_dispatch",))
+    dest = NavDestination("tech_page", "Technicians", "/dashboard/technicians", ("guest_messaging",))
     dests = (*NAV_DESTINATIONS[:-1], dest, NAV_DESTINATIONS[-1])
     monkeypatch.setattr(ui_preferences_service, "NAV_DESTINATIONS", dests)
     monkeypatch.setattr(ui_preferences_service, "NAV_BY_ID", {d.id: d for d in dests})
@@ -210,7 +210,7 @@ async def test_disabled_capability_hides_destination_and_reenable_restores_it(
     custom = ["tech_page", *reversed(MOVABLE)]
     await client.put(NAV, json={"order": custom, "hidden": [], "expected_revision": 0}, headers=auth_headers)
 
-    await client.patch("/api/v1/capabilities/technician_dispatch", json={"enabled": False}, headers=auth_headers)
+    await client.patch("/api/v1/capabilities/guest_messaging", json={"enabled": False}, headers=auth_headers)
     body = (await client.get(NAV, headers=auth_headers)).json()
     item = next(i for i in body["items"] if i["id"] == "tech_page")
     assert item["available"] is False and "Technician dispatch" in item["unavailable_reason"]
@@ -223,7 +223,7 @@ async def test_disabled_capability_hides_destination_and_reenable_restores_it(
     resp = await client.put(NAV, json={"order": list(reversed(MOVABLE)), "hidden": [], "expected_revision": 1}, headers=auth_headers)
     assert resp.status_code == 200
 
-    await client.patch("/api/v1/capabilities/technician_dispatch", json={"enabled": True}, headers=auth_headers)
+    await client.patch("/api/v1/capabilities/guest_messaging", json={"enabled": True}, headers=auth_headers)
     body = (await client.get(NAV, headers=auth_headers)).json()
     assert _visible(body)[1] == "tech_page"  # back at the top of the movable list, where the host put it
 
@@ -334,7 +334,7 @@ async def test_stored_layout_with_removed_widget_and_bad_size_resolves_safely(cl
 @pytest.fixture
 def optional_only_widget(monkeypatch):
     widget = OverviewWidget(
-        "tech_widget", "Technicians", "", ("technician_dispatch",), default_visible=True, default_size="half", sizes=("half", "full")
+        "tech_widget", "Technicians", "", ("guest_messaging",), default_visible=True, default_size="half", sizes=("half", "full")
     )
     widgets = (*OVERVIEW_WIDGETS, widget)
     monkeypatch.setattr(ui_preferences_service, "WIDGETS_BY_ID", {w.id: w for w in widgets})
@@ -349,7 +349,7 @@ async def test_widget_for_disabled_capability_is_kept_and_restored(client, auth_
     entries = [tech, *[e for e in entries if e["id"] != "tech_widget"]]
     await client.put(WIDGETS, json={"widgets": entries, "expected_revision": 0}, headers=auth_headers)
 
-    await client.patch("/api/v1/capabilities/technician_dispatch", json={"enabled": False}, headers=auth_headers)
+    await client.patch("/api/v1/capabilities/guest_messaging", json={"enabled": False}, headers=auth_headers)
     body = (await client.get(WIDGETS, headers=auth_headers)).json()
     assert next(w for w in body["widgets"] if w["id"] == "tech_widget")["available"] is False
 
@@ -360,7 +360,7 @@ async def test_widget_for_disabled_capability_is_kept_and_restored(client, auth_
     others = [e for e in _widget_entries(body) if e["id"] != "tech_widget"]
     assert (await client.put(WIDGETS, json={"widgets": others, "expected_revision": 1}, headers=auth_headers)).status_code == 200
 
-    await client.patch("/api/v1/capabilities/technician_dispatch", json={"enabled": True}, headers=auth_headers)
+    await client.patch("/api/v1/capabilities/guest_messaging", json={"enabled": True}, headers=auth_headers)
     body = (await client.get(WIDGETS, headers=auth_headers)).json()
     restored = next(w for w in body["widgets"] if w["id"] == "tech_widget")
     assert restored["available"] is True and restored["size"] == "full"

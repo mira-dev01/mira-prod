@@ -89,16 +89,6 @@ class GetPricingArgs(BaseModel):
     # forbids for discounts; the same "only when asked" rule applies here.
     requested_early_checkin: bool = False
     requested_late_checkout: bool = False
-    # SPACEZ ONLY -- read just for a property with full booking terms (properties.pricing_terms): the rest of the
-    # party and what they want on top of the stay. num_guests above is adults + children.
-    children: int = Field(default=0, ge=0)
-    pets: int = Field(default=0, ge=0)
-    meals: list[str] = Field(default_factory=list)  # any of breakfast, lunch, dinner
-    welcome_drinks: bool = False
-    party_platter_qty: int = Field(default=0, ge=0)
-    addons: list[str] = Field(default_factory=list)  # kit names the guest asked for
-    pickup_drop: bool = False
-
     @model_validator(mode="after")
     def _check_dates_xor_nights(self) -> "GetPricingArgs":
         has_dates = self.check_in is not None and self.check_out is not None
@@ -112,18 +102,6 @@ class GetPricingArgs(BaseModel):
         if self.nights is not None and self.nights <= 0:
             raise ValueError("nights must be positive")
         return self
-
-
-class DispatchTechnicianArgs(BaseModel):
-    property_id: str
-    issue_type: IssueType
-    urgency: Urgency
-    guest_phone: str | None = None
-
-    @field_validator("guest_phone")
-    @classmethod
-    def _clean_guest_phone(cls, value: str | None) -> str | None:
-        return _normalize_phone(value) if value else value
 
 
 class SendWhatsappArgs(BaseModel):

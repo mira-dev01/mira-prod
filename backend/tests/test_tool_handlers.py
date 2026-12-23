@@ -5,12 +5,10 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from app.models.technician import Technician
 from app.models.unanswered_question import UnansweredQuestion
 from app.models.property import Property
 from app.schemas.tool import (
     CheckCalendarArgs,
-    DispatchTechnicianArgs,
     EscalateToHostArgs,
     GetPricingArgs,
     NegotiateRateArgs,
@@ -467,24 +465,6 @@ async def test_get_pricing_without_call_session_id_never_creates_a_lead(test_pro
     assert len(leads) == 0
 
 
-async def test_dispatch_technician_finds_specialist(test_property, db_session):
-    db_session.add(
-        Technician(property_id=test_property.id, name="Plumber Joe", specialty="plumbing", phone="+911234567890", rating=4.9)
-    )
-    await db_session.commit()
-
-    args = DispatchTechnicianArgs(property_id=str(test_property.id), issue_type="plumbing", urgency="high")
-    result = await tool_handlers.handle_dispatch_technician(db_session, args, call_session_id=None, host_user_id=test_property.user_id)
-    assert "Plumber Joe" in result
-
-    notifications = await list_notifications(db_session)
-    assert any("Plumber Joe" in n.message for n in notifications)
-
-
-async def test_dispatch_technician_no_technician_on_file(test_property, db_session):
-    args = DispatchTechnicianArgs(property_id=str(test_property.id), issue_type="lock", urgency="emergency")
-    result = await tool_handlers.handle_dispatch_technician(db_session, args, call_session_id=None, host_user_id=test_property.user_id)
-    assert "don't have" in result.lower()
 
 
 async def test_send_whatsapp_creates_notification(test_property, db_session):

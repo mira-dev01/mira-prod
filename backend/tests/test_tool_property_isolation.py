@@ -26,7 +26,6 @@ from app.models.ticket import Ticket
 from app.models.user import User
 from app.schemas.tool import (
     CheckCalendarArgs,
-    DispatchTechnicianArgs,
     EscalateToHostArgs,
     GetPricingArgs,
     NegotiateRateArgs,
@@ -150,14 +149,6 @@ async def test_negotiate_rate_denies_another_hosts_property(db_session, test_use
     )
     await _assert_denied(result, test_call_session.id, "negotiate_rate")
 
-
-async def test_dispatch_technician_denies_another_hosts_property(
-    db_session, test_user, test_call_session, other_property
-):
-    args = DispatchTechnicianArgs(property_id=str(other_property.id), issue_type="plumbing", urgency="high")
-    result = await tool_handlers.handle_dispatch_technician(db_session, args, test_call_session.id, test_user.id)
-    await _assert_denied(result, test_call_session.id, "dispatch_technician")
-    assert await _count(Ticket) == 0 and await _count(Notification) == 0  # nothing was dispatched or flagged
 
 
 async def test_send_photos_denies_another_hosts_property(db_session, test_user, test_call_session, other_property):

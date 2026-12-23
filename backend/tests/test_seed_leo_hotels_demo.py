@@ -9,7 +9,7 @@ from app.models.faq_entry import FaqEntry
 from app.models.policy import Policy
 from app.models.property import Property
 from app.models.user import User
-from app.services import capability_service, embedding_service
+from app.services import embedding_service
 from app.services.property import kb_retrieval
 from scripts import seed_leo_hotels_demo as seed_module
 
@@ -115,12 +115,11 @@ async def test_seed_creates_the_hotel_and_is_idempotent(db_session):
     policies = (await db_session.scalars(select(Policy).where(Policy.user_id == host.id))).all()
     assert sorted(p.topic for p in policies) == ["age_restrictions", "check_in_out", "id_requirements", "other", "payment"]
 
-    # No discount rule, no Razorpay, online payments off.
+    # No discount rule, no Razorpay.
     from app.models.negotiation_rule import NegotiationRule
 
     assert (await db_session.scalars(select(NegotiationRule))).first() is None
     assert host.billing_config is None
-    assert not await capability_service.is_capability_enabled(host.id, "online_payments")
 
 
 async def test_pending_and_demo_facts_are_labelled_and_pending_is_never_spoken(db_session):

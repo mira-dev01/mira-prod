@@ -10,12 +10,11 @@ from sqlalchemy import select
 
 from app.models.policy import Policy
 from app.models.property import Property
-from app.models.technician import Technician
 from app.models.user import User
 from app.prompts.system_prompt import build_lead_system_prompt, build_system_prompt
 from app.schemas.tool import GetPricingArgs, NegotiateRateArgs, SearchFaqArgs
 from app.schemas.user import UserOut, UserUpdate
-from app.services import account_profiles, embedding_service, technician_service, tool_handlers
+from app.services import account_profiles, embedding_service, tool_handlers
 from app.services.property import kb_retrieval
 from app.services.property.chunking import build_fact_chunks, sync_property_facts
 
@@ -205,28 +204,6 @@ async def test_a_str_host_gets_no_hotel_policy_fallback_and_keeps_the_ask_which_
     result = await tool_handlers.handle_search_faq(db_session, SearchFaqArgs(query="is smoking allowed"), plain.id, None)
     assert "Smoking is not allowed indoors" not in result
     assert "ask which one" in result
-
-
-async def test_a_hotel_uses_any_caretaker_it_has(db_session):
-    hotel = await _host(db_session, "hotel")
-    plain = await _host(db_session, name="Asha Stays")
-    here = await _room(db_session, hotel, "Deluxe Suite")
-    there = await _room(db_session, hotel, "Skyline Suite")
-    other_hosts_room = await _room(db_session, plain, "Villa")
-    db_session.add_all(
-        [
-            Technician(property_id=there.id, name="Ravi", specialty="general", phone="+919800000001"),
-            Technician(property_id=other_hosts_room.id, name="Not ours", specialty="general", phone="+919800000002"),
-        ]
-    )
-    await db_session.commit()
-
-    assert await technician_service.find_technician(db_session, here.id, "general") is None
-    found = await technician_service.find_hotel_technician(db_session, hotel.id, "general")
-    assert found is not None and found.name == "Ravi"
-    assert await technician_service.find_hotel_technician(db_session, hotel.id, "plumbing") is not None
-    still = await db_session.scalar(select(Technician).where(Technician.name == "Not ours"))
-    assert still is not None
 
 
 # --- bedrooms -----------------------------------------------------------------------------------------------------

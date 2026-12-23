@@ -25,7 +25,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.booking import Booking
 from app.models.guest_profile import GuestProfile
 from app.models.lead import Lead
-from app.models.payment import PaymentRequest
 from app.models.property import Property
 from app.services import lead_service
 from app.utils.dates import today_ist
@@ -210,9 +209,8 @@ async def _closed_lead_stays(
     db: AsyncSession, host_id: uuid.UUID, phone_key: str, today: date
 ) -> set[tuple[date | None, date]]:
     """Past stays the host CLOSED rather than marked booked (a host-closed lead, or one the host's own rule
-    closed). Kept under the same rule active_booking_service uses to list a closed lead as a booking: it must
-    carry a paid payment request or a calendar block, so an enquiry the host merely closed is not a stay."""
-    paid = select(PaymentRequest.id).where(PaymentRequest.lead_id == Lead.id, PaymentRequest.status == "paid").exists()
+    closed). A closed lead only counts as a stay when it is tied to a calendar block (Mira attribution), so an
+    enquiry the host merely closed is not a stay."""
     on_calendar = select(Booking.id).where(Booking.mira_attribution_lead_id == Lead.id).exists()
     stmt = (
         select(Lead.check_in, Lead.check_out)
@@ -223,7 +221,7 @@ async def _closed_lead_stays(
             Lead.check_out.is_not(None),
             Lead.check_out < today,
             or_(_sql_phone_key(Lead.phone) == phone_key, _sql_phone_key(GuestProfile.phone) == phone_key),
-            or_(paid, on_calendar),
+            on_calendar,
         )
     )
     return {(check_in, check_out) for check_in, check_out in (await db.execute(stmt)).all()}

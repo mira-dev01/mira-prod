@@ -1,4 +1,8 @@
-"""Seeds a demo HOTEL host: The Leo Hotels, Mussoorie (theleohotels.com), one Property per room type.
+"""NOTE: this FULL seed creates the host and properties and OVERWRITES existing FAQ rows. For a staging or client database use
+scripts/add_leo_faqs_if_missing.py instead (adds only what is missing, never overwrites). Kept for a blank demo database and
+as the source of Leo's facts.
+
+Seeds a demo HOTEL host: The Leo Hotels, Mussoorie (theleohotels.com), one Property per room type.
 
 What goes in, and how it is labelled (the label is FaqEntry.verified_by):
   site:<url>        read from Leo's own website. Spoken.
@@ -26,6 +30,7 @@ Run (the local .env says ENVIRONMENT=production, which the app refuses to start 
 
 import argparse
 import asyncio
+import os
 import sys
 from dataclasses import dataclass
 
@@ -38,6 +43,10 @@ from app.config import settings
 
 # The dev database's project reference (Supabase). The production database is Neon.
 DEV_DB_MARKERS = ("xhxwxuhsunkbhtzfvhwr",)
+# Extra non-production databases the seed may write to, named on purpose by whoever runs it (comma-separated project
+# references), e.g. SEED_ALLOWED_DB_MARKERS=clmnxkrtktnkzpmjiesw for the mira-sales staging database. Neon (production)
+# is refused no matter what this says.
+_ENV_MARKERS_VAR = "SEED_ALLOWED_DB_MARKERS"
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 
@@ -54,7 +63,8 @@ def check_database_is_dev(database_url: str) -> str:
         raise RefusedDatabase(f"Refusing to run: {host} is a Neon (production) database.")
     if host in LOCAL_HOSTS:
         return shown
-    if any(marker in shown for marker in DEV_DB_MARKERS):
+    extra = tuple(m.strip() for m in os.environ.get(_ENV_MARKERS_VAR, "").split(",") if m.strip())
+    if any(marker in shown for marker in DEV_DB_MARKERS + extra):
         return shown
     raise RefusedDatabase(f"Refusing to run: {host or 'this database'} is not the dev database or localhost.")
 
@@ -511,8 +521,6 @@ async def seed(dry_run: bool, remove_demo: bool, refresh_photos: bool) -> int:
     from app.models.policy import Policy
     from app.models.property import Property
     from app.models.user import User
-    from app.schemas.capability import CapabilityUpdate
-    from app.services import capability_service
     from app.services.amenity_taxonomy import canonicalize_amenities
     from app.services.property.locality import set_locality
 
@@ -546,7 +554,6 @@ async def seed(dry_run: bool, remove_demo: bool, refresh_photos: bool) -> int:
             )
         for label, n in count_facts().items():
             print(f"  {label}: {n}")
-        print("  online_payments capability: will be switched off; Razorpay stays unconnected")
         print("  discount rules: none (the agent will say it only has the standard price on file)")
         if dry_run:
             print("Dry run: nothing was written.")
@@ -637,10 +644,6 @@ async def seed(dry_run: bool, remove_demo: bool, refresh_photos: bool) -> int:
             policy.text = text
             policy.source_excerpt = excerpt
         await db.commit()
-
-        # Payments: no Razorpay is connected, and the capability is switched off so bookings go to the host after
-        # the readback (each room type has one calendar, so a payment hold would block the whole room type).
-        await capability_service.update_capability(db, host, "online_payments", CapabilityUpdate(enabled=False))
 
         # Read once: _embeddings expires every loaded object, and an expired attribute cannot be reloaded here.
         host_id = host.id

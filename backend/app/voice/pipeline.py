@@ -62,8 +62,6 @@ from app.prompts.system_prompt import (
 from app.schemas.call_classification import QUALIFIED_CALL_TYPES, ClassificationResult
 from app.utils import background as _background
 from app.services import (
-    payment_service,
-    spacez_stay_requests,
     transcript_markers,
     call_classification_service,
     call_coordinator,
@@ -1812,19 +1810,6 @@ async def _run_pipeline_inner(
         property_scope_guard = await _build_property_scope_guard(
             host_user_id=host_user_id, call_session_id=call_session_id, context_holder=kb_context_holder
         )
-        payments_enabled = False
-        try:
-            async with AsyncSessionLocal() as billing_db:
-                payments_enabled = await payment_service.payments_enabled_for(await billing_db.get(User, host_user_id))
-        except Exception:
-            logger.exception("could not check whether payments are enabled; running without the payment tool")
-        # Spacez only: a host with Spacez villas also gets the early check-in / late check-out request tool.
-        spacez_enabled = False
-        try:
-            async with AsyncSessionLocal() as spacez_db:
-                spacez_enabled = await spacez_stay_requests.host_has_spacez_villas(spacez_db, host_user_id)
-        except Exception:
-            logger.exception("could not check for Spacez villas; running without the early/late check-out tool")
         tools = build_voice_tools(
             call_session_id,
             property_id,
@@ -1835,8 +1820,6 @@ async def _run_pipeline_inner(
             silence_watchdog=silence_watchdog,
             property_recommendation_guard=property_recommendation_guard,
             kb_grounding_guard=kb_grounding_guard,
-            payments_enabled=payments_enabled,
-            spacez_enabled=spacez_enabled,
         )
         # first_message is pre-seeded as an assistant turn so the LLM knows
         # it was already said (the "don't repeat greeting" rule relies on
@@ -2743,7 +2726,6 @@ async def run_voice_pipeline(websocket: WebSocket, call_data: CallData) -> None:
                     property_, guest, host, active_booking, caller_phone=caller_number,
                     repeat_guest_discount=repeat_guest_discount,
                     completed_stays=stays.count, relationship=relationship,
-                    payments_enabled=await payment_service.payments_enabled_for(host),
                 )
                 first_message = first_message_for(property_, guest, host, relationship)
                 property_id = property_.id
@@ -2766,7 +2748,6 @@ async def run_voice_pipeline(websocket: WebSocket, call_data: CallData) -> None:
                     lead_user, properties, guest, active_booking, caller_phone=caller_number,
                     repeat_guest_discount=repeat_guest_discount, completed_stays=stays.count,
                     relationship=relationship,
-                    payments_enabled=await payment_service.payments_enabled_for(lead_user),
                     has_party_rules=await policy_stance.host_has_party_rules(db, lead_user.id, properties),
                 )
                 first_message = lead_first_message_for(lead_user, guest, relationship)
@@ -3004,7 +2985,6 @@ async def run_voice_pipeline_twilio(websocket: WebSocket, call_data: CallData) -
                     property_, guest, host, active_booking, caller_phone=caller_number,
                     repeat_guest_discount=repeat_guest_discount,
                     completed_stays=stays.count, relationship=relationship,
-                    payments_enabled=await payment_service.payments_enabled_for(host),
                 )
                 first_message = first_message_for(property_, guest, host, relationship)
                 property_id = property_.id
@@ -3027,7 +3007,6 @@ async def run_voice_pipeline_twilio(websocket: WebSocket, call_data: CallData) -
                     lead_user, properties, guest, active_booking, caller_phone=caller_number,
                     repeat_guest_discount=repeat_guest_discount, completed_stays=stays.count,
                     relationship=relationship,
-                    payments_enabled=await payment_service.payments_enabled_for(lead_user),
                     has_party_rules=await policy_stance.host_has_party_rules(db, lead_user.id, properties),
                 )
                 first_message = lead_first_message_for(lead_user, guest, relationship)
@@ -3154,7 +3133,6 @@ async def run_lead_pipeline_on_transport(transport: BaseTransport, user: User, *
         )
         system_prompt = build_lead_system_prompt(
             user, properties, guest, active_booking, repeat_guest_discount=repeat_guest_discount,
-            payments_enabled=await payment_service.payments_enabled_for(user),
             has_party_rules=await policy_stance.host_has_party_rules(db, user.id, properties),
         )
         first_message = lead_first_message_for(user, guest)

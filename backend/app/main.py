@@ -31,12 +31,8 @@ from app.api.v1 import (
     pricing,
     properties,
     take_call,
-    billing,
-    payments,
     policies,
-    spacez_stay_requests,
     tickets,
-    technicians,
     voice,
     whatsapp_monitor,
 )
@@ -47,7 +43,7 @@ from app.database import AsyncSessionLocal, engine, pool_stats
 from app.observability import health, http_hook, probes
 from app.observability.logging_setup import configure_logging
 from app.observability.middleware import ObservabilityMiddleware, install_db_hook
-from app.services import agent_change_tracker, embedding_service, health_monitor_service, payment_service, policy_audit, recovery_service
+from app.services import agent_change_tracker, embedding_service, health_monitor_service, policy_audit, recovery_service
 from app.services.calendar_service import sync_all_properties
 from app.services.call_service import reconcile_stuck_call_sessions
 from app.services.smart_pricing_service import refresh_live_pricing_cache, refresh_smart_pricing
@@ -157,13 +153,6 @@ async def _check_busy_callbacks() -> None:
     has passed, open a ticket for the host if they didn't (see recovery_
     service.check_missed_callbacks, which never raises)."""
     await recovery_service.check_missed_callbacks()
-
-
-async def _process_payments() -> None:
-    """Every minute: see which payment links have been paid, release lapsed date
-    holds, and flag double bookings (see payment_service.process_payments,
-    which never raises)."""
-    await payment_service.process_payments()
 
 
 async def _scheduled_smart_pricing_refresh() -> None:
@@ -314,7 +303,6 @@ async def lifespan(app: FastAPI):
     # call needs it (see _check_db_health above).
     scheduler.add_job(_check_db_health, "interval", seconds=60, id="db_keepalive")
     scheduler.add_job(_check_busy_callbacks, "interval", seconds=60, id="busy_callback_check", max_instances=1, coalesce=True)
-    scheduler.add_job(_process_payments, "interval", seconds=60, id="payment_sweep", max_instances=1, coalesce=True)
     # Sweep any CallSession stranded at status="in_progress" by a finalize
     # path that never completed (see _reconcile_stuck_call_sessions). Every
     # 10 min is well inside "a host would notice a phantom live call on the
@@ -401,11 +389,10 @@ agent_change_tracker.install()
 app.include_router(auth.router, prefix=API_PREFIX)
 app.include_router(properties.router, prefix=API_PREFIX)
 # Before bookings: /bookings/active must not be read as /bookings/{booking_id}.
-app.include_router(active_bookings.router, prefix=API_PREFIX)
 app.include_router(bookings.router, prefix=API_PREFIX)
+app.include_router(active_bookings.router, prefix=API_PREFIX)
 app.include_router(calls.router, prefix=API_PREFIX)
 app.include_router(guests.router, prefix=API_PREFIX)
-app.include_router(technicians.router, prefix=API_PREFIX)
 app.include_router(pricing.router, prefix=API_PREFIX)
 app.include_router(analytics.router, prefix=API_PREFIX)
 app.include_router(notifications.router, prefix=API_PREFIX)
@@ -414,11 +401,8 @@ app.include_router(faq.router, prefix=API_PREFIX)
 app.include_router(negotiation_rules.router, prefix=API_PREFIX)
 app.include_router(capabilities.router, prefix=API_PREFIX)
 app.include_router(agent_config.router, prefix=API_PREFIX)
-app.include_router(billing.router, prefix=API_PREFIX)
-app.include_router(payments.router, prefix=API_PREFIX)
 app.include_router(policies.router, prefix=API_PREFIX)
 app.include_router(tickets.router, prefix=API_PREFIX)
-app.include_router(spacez_stay_requests.router, prefix=API_PREFIX)  # Spacez only: early check-in / late check-out yes-no
 app.include_router(onboarding.router, prefix=API_PREFIX)
 app.include_router(preferences.router, prefix=API_PREFIX)
 app.include_router(notification_settings.router, prefix=API_PREFIX)

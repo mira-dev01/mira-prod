@@ -25,7 +25,6 @@ from app.models.property import Property
 from app.models.user import User
 from app.schemas.tool import (
     CheckCalendarArgs,
-    DispatchTechnicianArgs,
     EscalateToHostArgs,
     GetPricingArgs,
     LookupBookingArgs,
@@ -43,24 +42,17 @@ from app.schemas.tool import (
 from app.database import AsyncSessionLocal
 from app.services import (
     account_profiles,
-    billing_service,
-    spacez_booking_confirmation,
     calendar_service,
-    capability_service,
     notification_preferences_service,
     guest_booking_service,
     kb_gap_service,
     lead_service,
     notification_service,
-    payment_service,
     price_event_service,
     pricing_engine,
     property_scope,
     quote_money,
-    spacez_pricing_terms,
-    spacez_stay_bill,
     stay_scope,
-    technician_service,
     ticket_service,
     whatsapp_templates,
 )
@@ -248,11 +240,6 @@ def _past_dates_error(check_in: date) -> ToolBusinessError | None:
     )
 
 
-def _minutes_until(moment) -> int:
-    from datetime import datetime, timezone
-    import math
-
-    return max(1, math.ceil((moment - datetime.now(timezone.utc)).total_seconds() / 60))
 
 
 async def _caller_of(db: AsyncSession, call_session_id: uuid.UUID | None) -> tuple[str | None, uuid.UUID | None]:
@@ -271,56 +258,8 @@ async def _caller_of(db: AsyncSession, call_session_id: uuid.UUID | None) -> tup
     return _normalize_phone(number), session.lead_id
 
 
-def _is_own_hold(hold, phone: str | None, call_session_id: uuid.UUID | None) -> bool:
-    """The hold belongs to the guest on this call: it was made on this very call
-    (they may have asked for the link on a different number), or by the same
-    number on an earlier one."""
-    if call_session_id is not None and hold.call_session_id == call_session_id:
-        return True
-    return bool(phone and hold.guest_phone and _normalize_phone(hold.guest_phone) == phone)
 
 
-async def _on_hold_answer(
-    db: AsyncSession, property_: Property, check_in: date, check_out: date, call_session_id: uuid.UUID | None
-) -> str | None:
-    """When the dates are unavailable only because they are held for a guest who
-    has not paid yet: say so, remember this guest so they hear if the hold
-    lapses, and alert the host at HIGH urgency (once per waiting guest, however
-    often the question is asked). None when no unpaid hold is involved."""
-    hold = await payment_service.find_blocking_hold(db, property_.id, check_in, check_out)
-    if hold is None or hold.status != "active":
-        return None  # a paid hold is simply a booking
-    phone, lead_id = await _caller_of(db, call_session_id)
-    minutes = _minutes_until(hold.hold_expires_at)
-    name = property_.name
-
-    if _is_own_hold(hold, phone, call_session_id):
-        return (
-            f"{name} is already ON HOLD for this guest for those dates, waiting for their payment. A payment link was "
-            f"sent on WhatsApp; the hold lasts about {minutes} more minute{'s' if minutes != 1 else ''}."
-        )
-
-    if phone:
-        added = await payment_service.register_waiter(
-            db, hold, guest_name=None, guest_phone=phone, lead_id=lead_id, call_session_id=call_session_id
-        )
-        if added:
-            await payment_service.escalate_hold_interest(
-                db, hold, property_, guest_name=None, guest_phone=phone, call_session_id=call_session_id
-            )
-        promise = (
-            "We will message them on WhatsApp if it is released, and that can only happen within about "
-            f"{minutes} minute{'s' if minutes != 1 else ''}."
-        )
-    else:
-        promise = (
-            "The host has been told and will get back to them. You do not have their number, so do not promise a message."
-        )
-    return (
-        f"{name} is NOT available for those dates right now: another guest has them ON HOLD while their payment is "
-        f"pending. Tell the guest exactly that -- a booking is on hold for these dates. {promise} "
-        "Do not promise the dates and do not say who holds them. The host has been alerted."
-    )
 
 
 def _resolve_scope(property_: Property, stay_scope_arg: str | None, rooms_arg: int | None) -> tuple[str, int | None]:
@@ -589,10 +528,6 @@ async def handle_check_calendar(
             f"({nights} night{'s' if nights != 1 else ''})."
         )
 
-    held = await _on_hold_answer(db, property_, args.check_in, args.check_out, call_session_id)
-    if held is not None:
-        return held
-
     if scope == stay_scope.ROOMS:
         reason = (
             "the entire place is booked for part of those dates"
@@ -631,136 +566,6 @@ async def handle_check_calendar(
 _MEAL_NAMES = {"breakfast", "lunch", "dinner"}
 
 
-def _quote_from_terms(
-    property_: Property,
-    terms: "spacez_stay_bill.Terms",
-    args: GetPricingArgs,
-    on_priced: Callable[[Property, PriceBreakdown], None] | None,
-    host_user_id: uuid.UUID,
-    call_session_id: uuid.UUID | None,
-) -> str:
-    """SPACEZ ONLY. The full booking bill for a villa that has commercial terms: stay, extra guests, meals, GST,
-    and both ways to pay. Anything the terms do not state stops the quote with a plain reason; the
-    agent never fills the gap. `total` handed to on_priced is what the guest pays in full."""
-    meals = {m.strip().lower() for m in args.meals}
-    adults = args.num_guests - args.children
-    kits = tuple(k.strip().lower().replace(" ", "_") for k in args.addons)
-    request = spacez_stay_bill.Request(
-        check_in=args.check_in,
-        check_out=args.check_out,
-        adults=adults,
-        children=args.children,
-        pets=args.pets,
-        breakfast="breakfast" in meals,
-        lunch="lunch" in meals,
-        dinner="dinner" in meals,
-        welcome_drinks=args.welcome_drinks,
-        party_platter_qty=args.party_platter_qty,
-        addons=kits,
-        pickup=args.pickup_drop,
-        # Billed ONLY when the guest asked for it on this call (get_pricing never sets these on its own).
-        early_checkin=args.requested_early_checkin,
-        late_checkout=args.requested_late_checkout,
-    )
-    if meals - _MEAL_NAMES:
-        return ToolBusinessError("Meals can only be breakfast, lunch or dinner.")
-    try:
-        bill = spacez_stay_bill.compute(terms, request)
-    except spacez_stay_bill.BillInvalid as exc:
-        return ToolBusinessError(f"{exc} Tell the guest this plainly and ask what they would like to change.")
-    except spacez_stay_bill.BillUnknown as exc:
-        return ToolBusinessError(
-            f"I can't price this stay: {exc.what} is not on file. Tell the guest the team will confirm that, "
-            "and call escalate_to_host so it is logged. Do not guess a number."
-        )
-
-    # SPACEZ ONLY -- what the agent is told to say aloud. By design the call hears just the room price and the
-    # ONE total for the stay (everything that applies to the party, GST included); the line-by-line bill
-    # summary goes to the guest on WhatsApp with the payment link (spacez_booking_confirmation.
-    # payment_request_text). Coupons / offers are never answered on the call: the team gets a ticket.
-    r = spacez_stay_bill.rupees
-    nights = bill.nights
-    subject = property_.name
-    if bill.weekend_nights and bill.weekend_rate != bill.weeknight_rate:
-        rate_phrase = (
-            f"{r(bill.weeknight_rate)} a night on weeknights and {r(bill.weekend_rate)} a night on Friday and Saturday nights"
-        )
-    else:
-        rate_phrase = f"{r(bill.weeknight_rate)} a night"
-    extras = []
-    if bill.early_checkin:
-        extras.append("the early check-in")
-    if bill.late_checkout:
-        extras.append("the late check-out")
-    summary = (
-        f"For {subject}: the room is {rate_phrase}, for {nights} night{'s' if nights != 1 else ''}. "
-        f"With everything that applies to this stay for {adults} adult{'s' if adults != 1 else ''}"
-        + (f" and {args.children} child{'ren' if args.children != 1 else ''}" if args.children else "")
-        + (f" (including {' and '.join(extras)})" if extras else "")
-        + f", the total for the stay comes to {r(bill.full_payable)}, GST included. "
-        "Say ONLY the room price and this one total -- do not read out a line-by-line breakdown. Then tell the guest "
-        "you will share the payment link on WhatsApp shortly, with the bill summary. "
-    )
-    if terms.partner:
-        summary += "This is a partner villa: payment is in full, with no split payment. "
-    else:
-        summary += (
-            "If the guest wants to book, ask whether they would like to pay in full or split the payment half now and half "
-            "before check-in, and only then use send_payment_link. "
-        )
-    if bill.early_checkin or bill.late_checkout:
-        summary += (
-            "The early check-in / late check-out is a flat charge that depends on the villa being free: say the team will "
-            "confirm it. "
-        )
-    summary += (
-        "If the guest asks about any coupon, bank offer or discount, do NOT answer it or say whether one exists: tell them "
-        "the team will get back to them about it, and call escalate_to_host with the request as the reason."
-    )
-
-    breakdown = PriceBreakdown(
-        nights=nights,
-        base_total=float(bill.total_reservation),
-        discount_percent=0.0,
-        discount_amount=0.0,
-        total=float(bill.full_payable),
-        per_night_avg=round(float(bill.stay_total) / nights, 2),
-        # The villa's own split payment (half now, half before check-in) is its advance and balance; a partner
-        # villa has no split.
-        advance=None if terms.partner else int(bill.split_now),
-        balance=None if terms.partner else int(bill.split_later),
-        bill={
-            **spacez_stay_bill.to_dict(bill),
-            "partner": terms.partner,
-            "request": {
-                "adults": adults,
-                "children": args.children,
-                "pets": args.pets,
-                "meals": sorted(meals),
-                "welcome_drinks": args.welcome_drinks,
-                "party_platter_qty": args.party_platter_qty,
-                "addons": list(kits),
-                "pickup": args.pickup_drop,
-                "early_checkin": args.requested_early_checkin,
-                "late_checkout": args.requested_late_checkout,
-            },
-        },
-    )
-    if on_priced is not None:
-        on_priced(property_, breakdown)
-    price_event_service.record_price_event_detached(
-        user_id=host_user_id,
-        property_id=property_.id,
-        call_session_id=call_session_id,
-        price_type="initial_quote",
-        source="mira_conversation",
-        price=breakdown.total,
-        list_price=breakdown.base_total,
-        nights=nights,
-        check_in=args.check_in,
-        check_out=args.check_out,
-    )
-    return summary
 
 
 async def _host_advance_percent(db: AsyncSession, host_user_id: uuid.UUID) -> float | None:
@@ -862,16 +667,6 @@ async def handle_get_pricing(
         guest_profile_id=guest_profile_id,
         engagement="pricing_requested",
     )
-
-    # SPACEZ ONLY: a villa with booking terms is priced by the full bill (spacez_stay_bill), not the flat rate.
-    terms = spacez_pricing_terms.terms_for(property_)
-    if terms is not None and scope == stay_scope.ENTIRE_PLACE:
-        if not has_exact_dates:
-            return ToolBusinessError(
-                f"{property_.name} is priced for exact dates (rates, GST and extras depend on them): ask the guest "
-                "for their check-in and check-out dates before quoting."
-            )
-        return _quote_from_terms(property_, terms, args, on_priced, host_user_id, call_session_id)
 
     breakdown = await pricing_engine.calculate_price(
         db,
@@ -978,348 +773,10 @@ async def handle_get_pricing(
     return summary
 
 
-async def handle_send_payment_link(
-    db: AsyncSession,
-    *,
-    host_user_id: uuid.UUID,
-    property_id: str,
-    quote: dict | None,
-    guest_name: str | None,
-    phone: str | None,
-    call_session_id: uuid.UUID | None,
-    payment_option: str | None = None,
-    email: str | None = None,
-    purpose_of_stay: str | None = None,
-    special_request: str | None = None,
-) -> str:
-    """Sends the guest a payment link for the price Mira last quoted and holds
-    their dates. The amount and dates come from `quote` -- what Mira herself
-    recorded when she quoted -- never from anything the model passes in."""
-    host = await db.get(User, host_user_id)
-    property_ = await _get_property(db, property_id, host_user_id)
-    if host is None or property_ is None:
-        if host is not None and await _note_if_foreign(db, property_id, host_user_id, call_session_id, "send_payment_link"):
-            return ToolBusinessError(property_scope.DENIED_PROPERTY_MESSAGE)
-        return ToolBusinessError("I couldn't find that property. Which one is the guest booking?")
-    if not billing_service.is_connected(host):
-        return ToolBusinessError(
-            "Online payment isn't set up for this host. Tell the guest the host will confirm the booking and send payment details."
-        )
-    usable = (
-        quote
-        and not quote.get("is_estimate")
-        and quote.get("check_in")
-        and quote.get("check_out")
-        and quote.get("property_name") == property_.name
-        and float(quote.get("total") or 0) > 0
-    )
-    if not usable:
-        return ToolBusinessError(
-            "There is no confirmed price for this property and these exact dates yet. Get the exact dates, quote the price "
-            "with get_pricing, and have the guest agree to it before sending a payment link."
-        )
-    if quote.get("stay_scope") == stay_scope.ROOMS:
-        # Payment holds block the dates for the whole property and the payment
-        # sweeper reads any overlapping booking as a clash, so a hold for a
-        # room would wrongly close the other rooms and raise false double-
-        # booking alerts. Room stays are confirmed by the host instead.
-        return ToolBusinessError(
-            "Online payment isn't available for room bookings. Tell the guest the host will confirm the room "
-            "booking and send the payment details. Make sure the host knows (escalate_to_host)."
-        )
-    guest_phone, lead_id = await _caller_of(db, call_session_id)
-    calling_from = guest_phone  # Spacez only: kept with the booking so a call back from it is recognised
-    guest_phone = _normalize_phone(phone) if phone else guest_phone
-    if not guest_phone:
-        return ToolBusinessError("Ask the guest for the WhatsApp number to send the payment link to.")
-    try:
-        check_in, check_out = date.fromisoformat(quote["check_in"]), date.fromisoformat(quote["check_out"])
-    except ValueError:
-        return ToolBusinessError("I need the exact check-in and check-out dates before sending a payment link.")
-
-    # SPACEZ ONLY -- a villa with a full bill: the booking needs the guest's details, and the guest chooses how
-    # to pay. The WhatsApp message that carries the link then also carries the bill summary
-    # (spacez_booking_confirmation.payment_request_text, picked in payment_service._send_request_message).
-    bill = quote.get("bill")
-    details: dict | None = None
-    split_due = None
-    force_host_confirm = False
-    shoot = False
-    if bill:
-        asks = []
-        if not spacez_booking_confirmation.valid_name(guest_name):
-            asks.append("their full name (letters only)")
-        if not spacez_booking_confirmation.valid_mobile(guest_phone):
-            asks.append("a mobile number (9 to 15 digits)")
-        if not spacez_booking_confirmation.valid_email(email):
-            asks.append("their email address")
-        purpose = spacez_booking_confirmation.map_purpose(purpose_of_stay)
-        if purpose is None:
-            asks.append("the purpose of the stay")
-        if asks:
-            return ToolBusinessError(
-                "Before sending the link, ask the guest for " + ", ".join(asks) + ". Ask one at a time, then call this again."
-            )
-        option = (payment_option or "").strip().lower() or None
-        if bill.get("partner"):
-            option = "full"
-        if option not in ("full", "split"):
-            return ToolBusinessError(
-                f"Ask the guest how they want to pay: in full ({payment_service.rupees(bill['full_payable'])}) or split "
-                f"({payment_service.rupees(bill['split_now'])} now and {payment_service.rupees(bill['split_later'])} before "
-                "check-in), then call this again with payment_option set to what they chose."
-            )
-        shoot = spacez_booking_confirmation.is_shoot(purpose)
-        force_host_confirm = shoot
-        split_due = bill["split_now"] if option == "split" else None
-        details = {
-            "bill": bill,
-            "purpose": purpose,
-            "email": email.strip(),
-            "special_request": (special_request or "").strip()[:500] or None,
-            "payment_option": option,
-            "shoot": shoot,
-            "caller_phone": calling_from,
-        }
-
-    # Make sure this opportunity is on file whatever else happens.
-    await lead_service.backfill_lead_from_engagement(
-        db, host_user_id, call_session_id, property_.name, check_in, check_out, None, engagement="availability_confirmed"
-    )
-    _, lead_id = await _caller_of(db, call_session_id)
-
-    try:
-        request = await payment_service.create_payment_request(
-            db, host, property_, check_in=check_in, check_out=check_out, total=quote["total"],
-            guest_name=guest_name, guest_phone=guest_phone, lead_id=lead_id, call_session_id=call_session_id,
-            payment_option=details["payment_option"] if details else None, split_due=split_due, details=details,
-            force_host_confirm=force_host_confirm,
-        )
-    except payment_service.DatesOnHold as exc:
-        if _is_own_hold(exc.hold, guest_phone, call_session_id):
-            return ToolBusinessError(
-                f"This guest already has {property_.name} on hold from {exc.hold.check_in:%d %b %Y} to "
-                f"{exc.hold.check_out:%d %b %Y}, with a payment link sent. A different range can't be held as well: "
-                "ask them to pay for those dates, or say the host can change them."
-            )
-        answer = await _on_hold_answer(db, property_, check_in, check_out, call_session_id)
-        return ToolBusinessError(answer or str(exc))
-    except payment_service.DatesUnavailable:
-        return ToolBusinessError(f"{property_.name} is no longer available for those dates. Offer other dates or another property.")
-    except payment_service.PaymentError as exc:
-        return ToolBusinessError(str(exc))
-
-    minutes = _minutes_until(request.hold_expires_at)
-    rest = ""
-    if request.kind == "advance":
-        rest = f" That is the advance; the remaining {payment_service.rupees(request.total_amount - request.amount_due)} is due by {request.balance_due_on:%d %b %Y}."
-    sent = "sent on WhatsApp" if request.link_sent_at else "being sent by the host on WhatsApp shortly (WhatsApp did not accept it just now)"
-    closing = (
-        "Tell the guest the amount, that the link is on WhatsApp together with their bill summary, and how long the dates are held. "
-        "Do not read out the link and never ask for card or UPI details on the call."
-    )
-    if details:
-        closing += (
-            " The booking is NOT confirmed yet: only a successful payment confirms it. When the guest says they have paid, "
-            "or when they ask, call get_payment_status and say only what it tells you."
-        )
-        if shoot:
-            closing += (
-                " This is a shoot booking: once paid, the dates are held and the team calls to understand the crew and "
-                "setup, then confirms. Never call it confirmed."
-            )
-    return (
-        f"The payment link for {payment_service.rupees(request.amount_due)} is {sent}.{rest} "
-        f"{property_.name} is held for this guest from {check_in:%d %b %Y} to {check_out:%d %b %Y} for the next {minutes} minutes. "
-        + closing
-    )
 
 
-async def handle_get_payment_status(
-    db: AsyncSession, *, host_user_id: uuid.UUID, call_session_id: uuid.UUID | None, guest_says_failed: bool = False
-) -> str:
-    """Whether the guest on this call has paid, asked of the payment provider right now. The only thing
-    that may make the agent say a booking is confirmed."""
-    from app.models.payment import PaymentRequest
-
-    request = None
-    if call_session_id is not None:
-        request = await db.scalar(
-            select(PaymentRequest)
-            .where(PaymentRequest.user_id == host_user_id, PaymentRequest.call_session_id == call_session_id)
-            .order_by(PaymentRequest.created_at.desc())
-            .limit(1)
-        )
-    if request is None:
-        return ToolBusinessError(
-            "No payment link has been sent on this call, so there is no payment to check. Do not say anything about a payment."
-        )
-    try:
-        request, last_attempt, provider_down = await payment_service.refresh_request(db, request.id)
-    except payment_service.PaymentError as exc:
-        return ToolBusinessError(str(exc))
-    rupees = payment_service.rupees
-    if provider_down:
-        return ToolBusinessError(
-            "I could not check the payment just now: the payment service did not answer. You do NOT know whether the guest has "
-            "paid, so do not say it has or has not gone through and never say the booking is confirmed. Tell the guest you cannot "
-            "see the payment right now and that the team will confirm it, then call escalate_to_host so it is logged."
-        )
-    details = request.details or {}
-    if request.status == "paid":
-        code = details.get("stay_code")
-        shoot = bool(details.get("shoot"))
-        ref = spacez_booking_confirmation.booking_ref(request) if details.get("bill") else None
-        if shoot:
-            return (
-                f"PAID: {rupees(request.amount_due)} received. This is a shoot booking, so the dates are HELD, not yet confirmed: tell the "
-                "guest their dates are held and the team will call to understand the crew and setup, then confirm. Never call it confirmed."
-            )
-        rest = ""
-        if request.kind == "advance" and request.total_amount > request.amount_due:
-            rest = f" The remaining {rupees(request.total_amount - request.amount_due)} is due before check-in."
-        return (
-            f"PAID: {rupees(request.amount_due)} received.{rest} The booking is now confirmed"
-            + (f", booking id {ref}" if ref else "")
-            + (f", and the guest's stay code is {code} (letters first, then the number: read it out slowly, letter by letter)" if code else "")
-            + ". The confirmation with every detail is on their WhatsApp. You may now tell the guest the payment went through and the "
-            "booking is confirmed."
-        )
-    if request.status in ("expired", "cancelled"):
-        return (
-            f"NOT PAID: this payment request has {'expired' if request.status == 'expired' else 'been cancelled'} and the dates are no "
-            "longer held. Do NOT say the booking is confirmed. If the guest still wants the stay, check the dates again and send a new link."
-        )
-    minutes = _minutes_until(request.hold_expires_at)
-    if last_attempt == "failed" or guest_says_failed:
-        # Razorpay does not tell us about a failed attempt on a link that stays open, so the guest saying so is
-        # the signal: record it (the dashboard shows it) and send the "try again" message with the same link.
-        await payment_service.note_failed_attempt(db, request.id, source="provider" if last_attempt == "failed" else "guest")
-        return (
-            "NOT PAID: the guest's last payment attempt did not go through (they see: Payment unsuccessful. Almost there! Your villa is "
-            f"held, just one more try needed to finish booking your stay). The dates stay held for about {minutes} more minute"
-            f"{'s' if minutes != 1 else ''} and the same link can be tried again. Say that calmly, offer to wait while they try again, and "
-            "do NOT say the booking is confirmed."
-        )
-    return (
-        f"NOT PAID YET: the link for {rupees(request.amount_due)} was sent but no payment has come through. The dates are held for about "
-        f"{minutes} more minute{'s' if minutes != 1 else ''}. Do NOT say the booking is confirmed; if the guest says they paid, ask them to "
-        "wait a moment and check again."
-    )
 
 
-async def handle_dispatch_technician(
-    db: AsyncSession, args: DispatchTechnicianArgs, call_session_id: uuid.UUID | None, host_user_id: uuid.UUID
-) -> str:
-    property_, denied = await _property_or_denial(
-        db,
-        args.property_id,
-        host_user_id,
-        call_session_id,
-        "dispatch_technician",
-        "I couldn't find that property to dispatch a technician for.",
-    )
-    if denied is not None:
-        return denied
-
-    # "general" covers non-maintenance in-stay asks (towels, housekeeping,
-    # amenity requests) routed here instead of escalate_to_host -- "our
-    # general technician" reads oddly for a towel request, so use "caretaker"
-    # in the guest-facing copy for that category specifically. Internal
-    # notification text keeps saying "technician" either way, since that's
-    # accurate for the host-facing record regardless of phrasing to the guest.
-    role_label = "caretaker" if args.issue_type == "general" else f"{args.issue_type} technician"
-
-    # Host turned technician dispatch off (Settings > Features & modules):
-    # the issue is still logged and flagged to the host -- a guest's problem
-    # must never just disappear -- but no technician is named or suggested.
-    # The tool itself stays registered; only this outcome changes.
-    if not await capability_service.is_capability_enabled(property_.user_id, "technician_dispatch"):
-        notification = await notification_service.create_notification(
-            db,
-            channel="escalation",
-            property_id=property_.id,
-            call_session_id=call_session_id,
-            urgency=args.urgency,
-            message=(
-                f"Guest reported a {args.issue_type} issue at {property_.name} (urgency: {args.urgency}). "
-                "Technician dispatch is turned off -- please arrange this directly."
-            ),
-        )
-        await ticket_service.open_ticket(
-            db,
-            kind="technician",
-            summary=f"Arrange a {args.issue_type} fix at {property_.name}",
-            detail="Technician dispatch is turned off, so the host must arrange this directly.",
-            urgency=args.urgency,
-            property_id=property_.id,
-            call_session_id=call_session_id,
-            notification_id=notification.id,
-        )
-        return f"I've flagged this to the host as {args.urgency} priority so they can arrange it directly."
-
-    technician = await technician_service.find_technician(db, property_.id, args.issue_type)
-    # HOTEL PROFILE only: a call is rarely tied to one room type, so any caretaker the hotel has will do.
-    if technician is None and (await account_profiles.profile_for_user_id(db, property_.user_id)).hotel_wide_caretaker:
-        technician = await technician_service.find_hotel_technician(db, property_.user_id, args.issue_type)
-
-    if technician is None:
-        notification = await notification_service.create_notification(
-            db,
-            channel="escalation",
-            property_id=property_.id,
-            call_session_id=call_session_id,
-            urgency=args.urgency,
-            message=(
-                f"No {args.issue_type} technician on file for {property_.name}. Guest issue needs manual "
-                f"dispatch (urgency: {args.urgency})."
-            ),
-        )
-        await ticket_service.open_ticket(
-            db,
-            kind="technician",
-            summary=f"Arrange a {args.issue_type} fix at {property_.name}",
-            detail=f"No {args.issue_type} technician is on file for this property.",
-            urgency=args.urgency,
-            property_id=property_.id,
-            call_session_id=call_session_id,
-            notification_id=notification.id,
-        )
-        return (
-            f"I don't have a {role_label} on file for {property_.name} yet, "
-            f"so I've flagged this for the host to arrange directly."
-        )
-
-    notification = await notification_service.create_notification(
-        db,
-        channel="escalation",
-        property_id=property_.id,
-        call_session_id=call_session_id,
-        urgency=args.urgency,
-        message=(
-            f"Dispatch requested: {args.issue_type} issue at {property_.name} (urgency: {args.urgency}). "
-            f"Suggested technician: {technician.name} ({technician.phone}, rating {technician.rating})."
-        ),
-    )
-    await ticket_service.open_ticket(
-        db,
-        kind="technician",
-        summary=f"Confirm {technician.name} fixed the {args.issue_type} issue at {property_.name}",
-        detail=f"Suggested technician: {technician.name} ({technician.phone}).",
-        urgency=args.urgency,
-        property_id=property_.id,
-        call_session_id=call_session_id,
-        notification_id=notification.id,
-    )
-    return (
-        f"I've let {technician.name}, our {role_label} for {property_.name}, know -- "
-        f"they'll take care of it shortly."
-        if args.issue_type == "general"
-        else (
-            f"I've notified {technician.name}, our {role_label} for {property_.name}, "
-            f"and flagged this to the host as {args.urgency} priority."
-        )
-    )
 
 
 # Seconds after sending at which a template message's delivery is checked. WhatsApp refuses a message to
@@ -2073,17 +1530,6 @@ async def handle_negotiate_rate(
     scope, rooms = _resolve_scope(property_, args.stay_scope, args.rooms)
     if scope == stay_scope.ROOMS and (error := stay_scope.validate_room_request(property_, rooms, args.num_guests)):
         return ToolBusinessError(error)
-
-    if spacez_pricing_terms.terms_for(property_) is not None:
-        # A villa with full booking terms has no discount rule on file: the price quoted stands, and
-        # a discount is never invented. The team can look at it.
-        # SPACEZ ONLY: coupons / bank offers / discounts are never answered on the call. The agent neither
-        # confirms nor denies one exists; the team gets a ticket and gets back to the guest.
-        return ToolBusinessError(
-            "Do NOT answer whether any coupon, offer or discount exists or applies, and never offer or hint at a reduction. "
-            "Tell the guest the team will get back to them about it, and call escalate_to_host now with the guest's "
-            "coupon/offer/discount request as the reason (urgency medium)."
-        )
 
     await lead_service.backfill_lead_from_engagement(
         db,

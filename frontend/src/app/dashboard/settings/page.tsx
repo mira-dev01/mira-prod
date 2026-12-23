@@ -8,8 +8,6 @@ import { KeyRound, Users } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { BillingTab } from "@/components/billing-tab";
-import { TechniciansSection } from "@/components/settings/technicians-section";
 import { FeaturesSection } from "@/components/settings/features-section";
 import { DashboardSection } from "@/components/settings/dashboard-section";
 import { Cell, CellLead, CellTitle, Hint, Sheet } from "@/components/ui/sheet";
@@ -20,7 +18,7 @@ import { TransferNumbersCard } from "@/components/settings/transfer-numbers-card
 import { API_BASE_URL, ApiError, api, getToken } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 
-const VALID_TABS = ["your account", "features", "dashboard", "technicians", "billing", "api", "team"] as const;
+const VALID_TABS = ["your account", "features", "dashboard", "api", "team"] as const;
 type SettingsTab = (typeof VALID_TABS)[number];
 
 function ComingSoonTab({ icon: Icon, label }: { icon: React.ComponentType<{ className?: string }>; label: string }) {
@@ -126,8 +124,6 @@ function SettingsPageContent() {
           <TabsTrigger value="your account">Your account</TabsTrigger>
           <TabsTrigger value="features">Features &amp; modules</TabsTrigger>
           <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
-          <TabsTrigger value="technicians">Technicians</TabsTrigger>
-          <TabsTrigger value="billing">Billing</TabsTrigger>
           <TabsTrigger value="api">API</TabsTrigger>
           <TabsTrigger value="team">Team</TabsTrigger>
         </TabsList>
@@ -198,13 +194,6 @@ function SettingsPageContent() {
           <DashboardSection />
         </TabsContent>
 
-        <TabsContent value="technicians" className="pt-6">
-          <TechniciansSection />
-        </TabsContent>
-
-        <TabsContent value="billing" className="pt-6">
-          <BillingTab />
-        </TabsContent>
         <TabsContent value="api" className="pt-6">
           <ComingSoonTab icon={KeyRound} label="API access" />
         </TabsContent>
