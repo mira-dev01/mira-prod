@@ -3,7 +3,7 @@
 A demo call runs the same prompt, LLM, speech services and guard chain as a real call, against a sample host
 (`DEMO_HOST_EMAIL`), for a stranger. So the things a real call would do to the outside world must not happen:
 
-  * messages to people: WhatsApp texts, photos, shortlists, payment links, technician and host alerts, e-mail;
+  * messages to people: WhatsApp texts, photos, shortlists, host alerts, e-mail;
   * a live transfer of the call to a phone;
   * the post-call steps (call classification, summary LLM, host e-mail, guest memory): they cost money and
     message people, and a demo caller is neither a lead for the sample host nor a guest of it.
@@ -39,26 +39,15 @@ def demo_scope() -> Iterator[None]:
 # Every tool that reaches a person or a phone. A new tool that does either must be added here.
 SIMULATED_TOOLS: frozenset[str] = frozenset(
     {
-        "send_payment_link",
-        "dispatch_technician",
         "send_whatsapp",
         "send_photos",
         "send_property_list",
-        "request_early_late_checkout",
         "escalate_to_host",
         "request_host_transfer",
     }
 )
 
 _SIMULATED_RESULTS: dict[str, str] = {
-    "send_payment_link": (
-        "Demo call: no payment link was created or sent. Tell the guest briefly that on a real booking the "
-        "link would arrive on their WhatsApp now, then carry on."
-    ),
-    "dispatch_technician": (
-        "Demo call: no technician was contacted. Tell the guest briefly that on a real call the right person "
-        "would be sent the request on WhatsApp now, then carry on."
-    ),
     "send_whatsapp": (
         "Demo call: no WhatsApp message was sent. Tell the guest briefly that on a real call it would reach "
         "them on WhatsApp, then carry on."
@@ -70,10 +59,6 @@ _SIMULATED_RESULTS: dict[str, str] = {
     "send_property_list": (
         "Demo call: no list was sent. Tell the guest briefly that on a real call the list of stays would "
         "arrive on WhatsApp, then carry on."
-    ),
-    "request_early_late_checkout": (
-        "Demo call: no request was sent to the host. Tell the guest briefly that on a real call the host would "
-        "be asked now and would reply, then carry on."
     ),
     "escalate_to_host": (
         "Demo call: the host was not notified. Tell the guest briefly that on a real call the host would be "

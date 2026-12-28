@@ -240,25 +240,6 @@ async def test_update_lead_never_writes_another_hosts_property_onto_the_lead(
     assert [e["tool"] for e in await _denial_events(test_call_session.id)] == ["update_lead"]
 
 
-async def test_send_payment_link_denies_another_hosts_property(
-    db_session, test_user, test_call_session, other_property
-):
-    result = await tool_handlers.handle_send_payment_link(
-        db_session,
-        host_user_id=test_user.id,
-        property_id=str(other_property.id),
-        quote=None,
-        guest_name="Asha Rao",
-        phone="9876543210",
-        call_session_id=test_call_session.id,
-        payment_option="split",
-        email="asha@example.com",
-        purpose_of_stay="a trip",
-        special_request=None,
-    )
-    await _assert_denied(result, test_call_session.id, "send_payment_link")
-
-
 async def test_request_host_transfer_ignores_another_hosts_property_in_state(
     db_session, test_user, test_call_session, other_property, monkeypatch
 ):
@@ -380,7 +361,6 @@ async def test_every_voice_tool_denies_a_foreign_property_id(test_user, test_cal
         "negotiate_rate": dict(
             property_id=foreign, check_in=check_in, check_out=check_out, guest_offer=5000, num_guests=2
         ),
-        "dispatch_technician": dict(property_id=foreign, issue_type="plumbing", urgency="high"),
         "send_photos": dict(property_id=foreign, guest_phone="9876543210"),
         "send_property_list": dict(property_ids=[foreign], guest_phone="9876543210"),
         "search_faq": dict(query="is there wifi", faq_property_id=foreign),
@@ -391,28 +371,10 @@ async def test_every_voice_tool_denies_a_foreign_property_id(test_user, test_cal
         assert state.selected_property_id is None, f"{tool} locked a foreign property"
     events = await _denial_events(test_call_session.id)
     assert sorted(e["tool"] for e in events) == sorted(
-        ["check_calendar", "get_pricing", "negotiate_rate", "dispatch_technician", "send_photos",
-         "send_property_list", "search_faq"]
+        ["check_calendar", "get_pricing", "negotiate_rate", "send_photos", "send_property_list", "search_faq"]
     )
     assert all(e["requested_property_id"] == foreign for e in events)
     assert await _count(Ticket) == 0 and await _count(Notification) == 0  # nothing was sent, opened or flagged
-
-
-async def test_send_payment_link_voice_tool_denies_a_foreign_property_id(test_user, test_call_session, other_property):
-    params, _ = await _call(
-        "send_payment_link",
-        test_user.id,
-        test_call_session.id,
-        build={"payments_enabled": True},
-        property_id=str(other_property.id),
-        guest_name="Asha Rao",
-        phone="9876543210",
-        email="asha@example.com",
-        purpose_of_stay="a trip",
-        payment_option="full",
-    )
-    assert DENIED in str(params.result)
-    assert [e["tool"] for e in await _denial_events(test_call_session.id)] == ["send_payment_link"]
 
 
 async def test_escalate_and_update_lead_voice_tools_never_carry_a_foreign_property(
@@ -447,7 +409,6 @@ async def test_the_hosts_own_property_works_through_every_voice_tool(test_user, 
     for tool, kwargs in {
         "check_calendar": dict(property_id=own, check_in=check_in, check_out=check_out),
         "get_pricing": dict(property_id=own, check_in=check_in, check_out=check_out, num_guests=2),
-        "dispatch_technician": dict(property_id=own, issue_type="plumbing", urgency="high"),
         "search_faq": dict(query="is wifi free", faq_property_id=own),
     }.items():
         params, _ = await _call(tool, test_user.id, test_call_session.id, **kwargs)

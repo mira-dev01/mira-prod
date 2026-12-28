@@ -75,24 +75,3 @@ async def test_the_api_refuses_a_weekend_toggle_with_no_rate(client, auth_header
         f"/api/v1/properties/{body['id']}", json={"weekend_rate_enabled": True, "weekend_price": 0}, headers=auth_headers
     )
     assert no_rate.status_code == 422
-
-
-async def test_changing_the_weekend_rate_rebuilds_the_facts_of_a_spacez_villa_only(client, auth_headers, test_property, db_session, monkeypatch):
-    """A Spacez villa states its rates in its knowledge base, so editing them must refresh it; an ordinary
-    property's rate is not a knowledge-base fact and costs no rebuild."""
-    from app.api.v1 import properties as properties_api
-
-    calls = []
-
-    async def spy(db, property_):
-        calls.append(property_.id)
-
-    monkeypatch.setattr(properties_api, "sync_property_facts", spy)
-    body = {"weekend_rate_enabled": True, "weekend_price": 6000}
-    await client.patch(f"/api/v1/properties/{test_property.id}", json=body, headers=auth_headers)
-    assert calls == []  # ordinary property
-
-    test_property.pricing_terms = {"base_guests": 4}
-    await db_session.commit()
-    await client.patch(f"/api/v1/properties/{test_property.id}", json={"weekend_price": 7000}, headers=auth_headers)
-    assert calls == [test_property.id]  # a Spacez villa

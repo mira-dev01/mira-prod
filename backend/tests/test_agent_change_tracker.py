@@ -102,7 +102,7 @@ async def test_property_agent_fields_stamp_but_sync_state_does_not(db_session, t
     test_user.agent_customized_at = None
     await db_session.commit()
 
-    test_property.booking_counter = (test_property.booking_counter or 0) + 1
+    test_property.ical_url = "https://example.com/calendar.ics"
     await db_session.commit()
     assert await _stamp(db_session, test_user) is None
 

@@ -360,7 +360,6 @@ _SAFE_ON_A_DEMO_CALL = frozenset(
         "check_calendar",
         "decline_irrelevant_call",
         "end_call",
-        "get_payment_status",
         "get_pricing",
         "lookup_booking",
         "negotiate_rate",
@@ -376,7 +375,7 @@ def test_every_voice_tool_is_either_simulated_or_known_safe_on_a_demo_call():
     that messages someone would reach a stranger's call. Both fail here instead."""
     from tests.test_tool_contract import _tools
 
-    real = set(_tools(payments_enabled=True, spacez_enabled=True))
+    real = set(_tools())
     assert demo_mode.SIMULATED_TOOLS <= real, f"not a real tool: {sorted(demo_mode.SIMULATED_TOOLS - real)}"
     unclassified = real - demo_mode.SIMULATED_TOOLS - _SAFE_ON_A_DEMO_CALL
     assert not unclassified, f"decide whether a demo call may run these: {sorted(unclassified)}"

@@ -545,31 +545,6 @@ async def test_negotiating_a_room_stay_works_from_the_room_price(room_property, 
     assert state.quoted_price["stay_scope"] == "rooms" and state.quoted_price["total"] <= 21000
 
 
-async def test_payment_link_is_not_offered_for_a_room_quote(room_property, test_user, db_session, monkeypatch):
-    from app.services import billing_service
-
-    monkeypatch.setattr(billing_service, "is_connected", lambda host: True)
-    quote = {
-        "property_name": room_property.name,
-        "check_in": IN.isoformat(),
-        "check_out": OUT.isoformat(),
-        "total": 21000,
-        "is_estimate": False,
-        "stay_scope": "rooms",
-        "rooms": 2,
-    }
-    result = await tool_handlers.handle_send_payment_link(
-        db_session,
-        host_user_id=test_user.id,
-        property_id=str(room_property.id),
-        quote=quote,
-        guest_name="Asha",
-        phone="9876543210",
-        call_session_id=None,
-    )
-    assert "isn't available for room bookings" in result
-
-
 async def test_hold_through_the_tool_leaves_the_host_one_double_occupancy_alert(
     room_property, test_user, test_call_session, db_session
 ):
