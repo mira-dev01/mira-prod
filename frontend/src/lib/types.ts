@@ -924,7 +924,7 @@ export type ObjectionInsights = {
   baseline: BaselineStats;
 };
 
-// GET /analytics/dashboard -- definitions live on each function in
+// Parts of GET /analytics/overview -- definitions live on each function in
 // backend/app/services/analytics_service.py.
 export type Completeness = {
   bookings_total: number;

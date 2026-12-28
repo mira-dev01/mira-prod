@@ -1,4 +1,4 @@
-"""Aggregations behind the host Analytics page (GET /analytics/dashboard)
+"""Aggregations behind the Overview page (GET /analytics/overview)
 and the Busy Call Recovery KPIs (GET /analytics/recovery).
 
 Read-only. Nothing here writes, and nothing sits on the live call path.
@@ -165,9 +165,8 @@ async def call_activity(
     *,
     include_test_calls: bool,
 ) -> dict:
-    """Call counts for one host and window -- moved verbatim from
-    analytics.py's /analytics/summary handler so the Overview snapshot and
-    the summary endpoint share one definition. total/completed/qualified
+    """Call counts for one host and window -- for the Overview snapshot.
+    total/completed/qualified
     are CallSession rows created in the window (browser-test calls excluded
     unless include_test_calls); escalated counts channel="escalation"
     Notifications on the host's properties (see the comment below)."""
@@ -232,7 +231,7 @@ async def call_activity(
 
 
 # ---------------------------------------------------------------------------
-# Analytics page (GET /analytics/dashboard)
+# Portfolio performance and booking funnel (used by GET /analytics/overview)
 # ---------------------------------------------------------------------------
 
 # Calls that never reached a Mira conversation at all.

@@ -448,3 +448,16 @@ async def test_booked_value_counts_reservations_made_in_the_period_even_for_futu
 
     earlier = await _overview(client, auth_headers, today - timedelta(days=60), today - timedelta(days=30))
     assert earlier["portfolio"]["booked_value"] is None
+
+
+async def test_call_with_no_property_still_counts(client, auth_headers, db_session, test_user):
+    """A lead-agent call is not tied to a property until the guest picks one."""
+    db_session.add(
+        CallSession(user_id=test_user.id, property_id=None, caller_number="+919811111111", status="completed")
+    )
+    await db_session.commit()
+
+    today = today_ist()
+    result = await _overview(client, auth_headers, today, today)
+
+    assert result["activity"]["total_calls"] == 1
