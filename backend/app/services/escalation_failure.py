@@ -23,8 +23,9 @@ from app.database import AsyncSessionLocal
 from app.integrations import email_client, twilio_client
 from app.models.call_quality_event import ESCALATION_FAILURE_RULE, CallQualityEvent
 from app.models.call_session import CallSession
+from app.models.property import Property
 from app.models.user import User
-from app.services import notification_preferences_service
+from app.services import notification_preferences_service, whatsapp_templates
 from app.utils import background
 
 # Waits between tries: three tries in all.
@@ -46,6 +47,9 @@ class Failure:
     call_summary: str | None = None
     host_phone: str | None = None
     host_email: str | None = None
+    # The sales team's number from the host's own settings (Settings > Host transfer number).
+    sales_phone: str | None = None
+    property_id: uuid.UUID | None = None
     occurred_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -62,8 +66,8 @@ def raise_failure(failure: Failure) -> None:
 
 async def handle(failure: Failure) -> None:
     # Recorded before anything is sent, so the call's scorecard sees it even if it is scored mid-way.
-    event_id = await _record(failure)
     await _fill_host_contacts(failure)
+    event_id = await _record(failure)
     attempts: list[dict] = []
     reached_by = None
     for channel, recipient, send in _fallbacks(failure):
@@ -97,7 +101,21 @@ def _fallbacks(failure: Failure) -> list[tuple[str, str | None, Callable[[str], 
     async def whatsapp(to: str) -> bool:
         from app.services import tool_handlers  # imported here: tool_handlers imports this module
 
-        sid = await twilio_client.send_whatsapp_tracked(to, text)
+        sid = None
+        # The approved template reaches someone who has not messaged the business in 24 hours; free text does not.
+        if whatsapp_templates.ESCALATION_SID:
+            try:
+                variables = ("\U0001f534", failure.urgency.upper(), where, f"TICKET NOT RAISED: {failure.reason}",
+                             failure.call_summary or "Not provided", failure.guest_phone or "Not captured")
+                result = await twilio_client.send_whatsapp_template(
+                    to,
+                    whatsapp_templates.ESCALATION_SID,
+                    {str(i): whatsapp_templates.clean_value(v) for i, v in enumerate(variables, start=1)},
+                )
+                sid = result.get("sid")
+            except Exception:
+                logger.exception("escalation fallback template was refused; trying free text")
+        sid = sid or await twilio_client.send_whatsapp_tracked(to, text)
         # Accepted is not delivered: outside WhatsApp's 24h window a message is accepted and then fails.
         return bool(sid) and await tool_handlers._whatsapp_was_delivered(sid)
 
@@ -108,7 +126,7 @@ def _fallbacks(failure: Failure) -> list[tuple[str, str | None, Callable[[str], 
         return result.get("status") == "sent"
 
     return [
-        ("sales_whatsapp", settings.sales_team_whatsapp.strip() or None, whatsapp),
+        ("sales_whatsapp", failure.sales_phone, whatsapp),
         ("host_whatsapp", failure.host_phone, whatsapp),
         ("host_email", failure.host_email, email),
     ]
@@ -127,15 +145,20 @@ async def _with_retries(send: Callable[[str], Awaitable[bool]], recipient: str) 
 
 async def _fill_host_contacts(failure: Failure) -> None:
     """For a failure raised before the host's contacts were read."""
-    if failure.host_phone or failure.host_email:
+    if failure.host_email:
         return
     try:
         async with AsyncSessionLocal() as db:
             host = await db.get(User, failure.host_user_id)
             if host is None:
                 return
-            failure.host_phone = notification_preferences_service.host_transfer_phone(host, None)
+            property_ = await db.get(Property, failure.property_id) if failure.property_id else None
+            if property_ is not None and property_.user_id != host.id:
+                property_ = None  # never name another host's property
+            failure.property_name = failure.property_name or (property_.name if property_ else None)
+            failure.host_phone = notification_preferences_service.host_transfer_phone(host, property_)
             failure.host_email = host.notification_email or host.email
+            failure.sales_phone = notification_preferences_service.get(host).sales_phone
     except Exception:
         logger.exception("could not read host contacts for escalation failure, host {}", failure.host_user_id)
 

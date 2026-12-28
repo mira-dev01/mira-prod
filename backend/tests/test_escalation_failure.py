@@ -15,7 +15,7 @@ from app.integrations import email_client, twilio_client
 from app.models.call_quality_event import INTERNAL_TELEMETRY_RULES, CallQualityEvent
 from app.models.ticket import Ticket
 from app.schemas.tool import EscalateToHostArgs, RequestHostTransferArgs
-from app.services import call_scorecard, escalation_failure, ticket_service, tool_handlers
+from app.services import call_scorecard, escalation_failure, ticket_service, tool_handlers, whatsapp_templates
 from app.voice.conversation_state import ConversationState
 from app.voice.escalation_phrase_guard import (
     FAILED_REPLACEMENT_TEXT,
@@ -40,7 +40,6 @@ def _quiet(monkeypatch):
     monkeypatch.setattr(tool_handlers, "_send_escalation_whatsapp", _noop)
     monkeypatch.setattr(tool_handlers, "_whatsapp_was_delivered", _delivered)
     monkeypatch.setattr(escalation_failure, "_RETRY_DELAYS", (0, 0))
-    monkeypatch.setattr(settings, "sales_team_whatsapp", SALES)
     monkeypatch.setattr(settings, "alert_emails", "dev-one@example.com,dev-two@example.com")
 
 
@@ -58,7 +57,7 @@ def outbox(monkeypatch):
 
     class Outbox:
         def __init__(self):
-            self.whatsapp, self.email, self.down = [], [], set()
+            self.whatsapp, self.email, self.templates, self.down = [], [], [], set()
 
     box = Outbox()
 
@@ -66,11 +65,17 @@ def outbox(monkeypatch):
         box.whatsapp.append((to_phone, body))
         return None if to_phone in box.down else "SM1"
 
+    async def _template(to_phone, content_sid, content_variables, timeout=15.0):
+        box.templates.append((to_phone, content_variables))
+        return {"status": "sent", "sid": await _whatsapp(to_phone, content_variables["4"])}
+
     async def _email(to, subject, body, html_body=None, timeout=15.0):
         box.email.append((to, subject, body))
         return {"status": "skipped", "reason": "down"} if to in box.down else {"status": "sent"}
 
     monkeypatch.setattr(twilio_client, "send_whatsapp_tracked", _whatsapp)
+    monkeypatch.setattr(twilio_client, "send_whatsapp_template", _template)
+    monkeypatch.setattr(whatsapp_templates, "ESCALATION_SID", "")
     monkeypatch.setattr(email_client, "send_email", _email)
     return box
 
@@ -104,6 +109,7 @@ def _failure(user, call_session, **extra):
         guest_phone="+919999999999",
         host_phone=HOST_PHONE,
         host_email="host@example.com",
+        sales_phone=SALES,
     )
     return escalation_failure.Failure(**{**values, **extra})
 
@@ -279,3 +285,56 @@ async def test_the_guard_speaks_the_failure_line_once():
     spoken = [f.text for f in down if isinstance(f, LLMTextFrame)]
     assert spoken == [FAILED_REPLACEMENT_TEXT, "Anything else?"]
     assert FAILED_REPLACEMENT_TEXT != SAFE_REPLACEMENT_TEXT and not state.escalation_failed
+
+
+async def test_the_sales_number_comes_from_the_hosts_dashboard_settings(
+    db_session, test_user, test_call_session, raised, monkeypatch
+):
+    test_user.notification_preferences = {"sales_phone": SALES}
+    await db_session.commit()
+    _break_tickets(monkeypatch)
+
+    await _escalate(db_session, test_user, test_call_session)
+
+    assert raised[0].sales_phone == SALES
+
+
+async def test_a_host_with_no_sales_number_goes_straight_to_the_host(test_user, test_call_session, outbox):
+    await escalation_failure.handle(_failure(test_user, test_call_session, sales_phone=None))
+
+    assert [to for to, _ in outbox.whatsapp] == [HOST_PHONE]
+
+
+async def test_contacts_and_property_name_are_read_when_the_failure_has_none(
+    db_session, test_user, test_property, test_call_session, outbox
+):
+    test_user.notification_preferences = {"sales_phone": SALES}
+    await db_session.commit()
+    failure = _failure(
+        test_user,
+        test_call_session,
+        property_name=None,
+        property_id=test_property.id,
+        host_phone=None,
+        host_email=None,
+        sales_phone=None,
+    )
+
+    await escalation_failure.handle(failure)
+
+    assert [to for to, _ in outbox.whatsapp] == [SALES]
+    assert test_property.name in outbox.whatsapp[0][1]
+    [event] = await _events(test_call_session.id)
+    assert event.metadata_json["property"] == test_property.name
+
+
+async def test_the_approved_whatsapp_template_is_used_when_there_is_one(
+    test_user, test_call_session, outbox, monkeypatch
+):
+    monkeypatch.setattr(whatsapp_templates, "ESCALATION_SID", "HXtest")
+
+    await escalation_failure.handle(_failure(test_user, test_call_session, call_summary="line one\nline two"))
+
+    [(to, variables)] = outbox.templates
+    assert to == SALES and variables["3"] == "Lake Villa" and variables["4"].startswith("TICKET NOT RAISED")
+    assert all(value and "\n" not in value for value in variables.values())

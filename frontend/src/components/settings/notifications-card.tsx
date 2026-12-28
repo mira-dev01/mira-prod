@@ -29,7 +29,7 @@ type Prefs = NotificationPreferences;
 export function NotificationsCard() {
   const { user, setUserData } = useAuth();
   const { data, loading, error, refetch, setData } = useAsync(() => api.notificationSettings.get(), []);
-  const [draft, setDraft] = useState<Prefs | null>(null);
+  const [draft, setDraft] = useState<Partial<Prefs> | null>(null);
   const [email, setEmail] = useState(user?.notification_email ?? "");
   const [saving, setSaving] = useState(false);
 
@@ -55,12 +55,12 @@ export function NotificationsCard() {
     );
   }
 
-  const prefs = draft ?? data.preferences;
+  const prefs = { ...data.preferences, ...draft };
   const emailChanged = (email.trim() || null) !== (user?.notification_email ?? null);
   const dirty = draft !== null || emailChanged;
 
   function set<K extends keyof Prefs>(key: K, value: Prefs[K]) {
-    setDraft({ ...prefs, [key]: value });
+    setDraft({ ...draft, [key]: value });
   }
 
   async function handleSave() {

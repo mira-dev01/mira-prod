@@ -302,6 +302,7 @@ async def _double_occupancy_answer(
         if c.stay_scope == stay_scope.ROOMS
     )
     phone, _ = await _caller_of(db, call_session_id)
+    property_id, property_name = property_.id, property_.name  # kept: a failed write expires property_
     reason = (
         f"Double occupancy at {property_.name}: a guest wants the ENTIRE place from {args.check_in:%d %b %Y} to "
         f"{args.check_out:%d %b %Y}, but it already has room bookings on those dates -- {details}. Mira has told the "
@@ -327,8 +328,21 @@ async def _double_occupancy_answer(
                 host_user_id,
                 guest_profile_id=guest_profile_id,
             )
-        except Exception:  # noqa: BLE001 - the guest still hears the right thing; the host alert is best-effort here
-            logger.exception("double-occupancy escalation failed for property %s", property_.id)
+        except Exception as exc:  # noqa: BLE001 - the guest still hears the right thing
+            logger.exception("double-occupancy escalation failed for property %s", property_id)
+            escalation_failure.raise_failure(
+                escalation_failure.Failure(
+                    host_user_id=host_user_id,
+                    call_session_id=call_session_id,
+                    property_name=property_name,
+                    property_id=property_id,
+                    reason=reason,
+                    urgency="high",
+                    service="escalation",
+                    error=type(exc).__name__,
+                    guest_phone=phone,
+                )
+            )
 
     rooms_left = ""
     if stay_scope.offers_rooms(property_):
@@ -1147,6 +1161,7 @@ async def handle_escalate_to_host(
         call_summary=call_summary,
         host_phone=notification_preferences_service.host_transfer_phone(host_user, property_) if host_user else None,
         host_email=(host_user.notification_email or host_user.email) if host_user else None,
+        sales_phone=notification_preferences_service.get(host_user).sales_phone if host_user else None,
     )
     property_uuid = property_.id if property_ is not None else None
 
@@ -1479,6 +1494,7 @@ async def _record_transfer_for_follow_up(
                 host_user_id=host_user_id,
                 call_session_id=call_session_id,
                 property_name=None,
+                property_id=property_id,
                 reason=args.reason or "Guest asked to be transferred to the host",
                 urgency="high",
                 service="ticket",

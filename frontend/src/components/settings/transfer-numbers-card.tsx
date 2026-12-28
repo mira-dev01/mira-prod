@@ -47,6 +47,7 @@ export function TransferNumbersCard() {
           onSaved={refreshUser}
         />
         {perProperty && <PropertyGroupsEditor />}
+        <SalesNumberForm initial={user?.notification_preferences.sales_phone ?? ""} onSaved={refreshUser} />
       </div>
     </Cell>
   );
@@ -90,6 +91,38 @@ function AccountNumberForm({
           value={phone}
           onChange={(e) => setPhone(e.target.value)}
         />
+        <Button type="submit" disabled={saving}>
+          Save
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function SalesNumberForm({ initial, onSaved }: { initial: string; onSaved: () => Promise<void> }) {
+  const [phone, setPhone] = useState(initial);
+  const [saving, setSaving] = useState(false);
+
+  async function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await api.notificationSettings.update({ sales_phone: phone.trim() || null });
+      await onSaved();
+      toast.success("Sales team number saved");
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : "Couldn't save the sales team number");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form onSubmit={handleSave} className="space-y-1.5">
+      <Label htmlFor="sales-team-number">Sales team WhatsApp number</Label>
+      <p className="text-xs text-muted-foreground">Told first if Mira cannot raise a ticket for a guest request.</p>
+      <div className="flex gap-2">
+        <Input id="sales-team-number" placeholder="+9198XXXXXXXX" value={phone} onChange={(e) => setPhone(e.target.value)} />
         <Button type="submit" disabled={saving}>
           Save
         </Button>

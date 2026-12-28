@@ -1090,6 +1090,8 @@ export type LeadLabels = Record<LeadBucket, string>;
 
 export type NotificationPreferences = {
   transfer_number_mode: "single" | "per_property";
+  // The sales team's WhatsApp number; null = none.
+  sales_phone: string | null;
   call_summary_email: boolean;
   escalation_email: boolean;
   call_summary_subject: string | null;

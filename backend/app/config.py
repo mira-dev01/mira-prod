@@ -552,10 +552,6 @@ class Settings(BaseSettings):
             return value
         value = value.strip()
         return "auto" if value.lower() == "auto" else value.upper()
-    # First WhatsApp number tried when an escalation ticket cannot be raised (app/services/
-    # escalation_failure.py). Empty = that step is skipped and the host is tried directly.
-    sales_team_whatsapp: str = ""
-
     # Who gets the urgent/resolved/daily-digest emails (via Resend, same
     # sender as every other email).
     alert_emails: str = "abhayatrivedi2005@gmail.com,shagunverma.2004@gmail.com"

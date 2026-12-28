@@ -215,12 +215,13 @@ def build_voice_tools(
     # The model can fire two escalations at once; both would try to create the call's one lead and one ticket.
     escalation_lock = asyncio.Lock()
 
-    def _escalation_crashed(exc, reason, urgency, guest_phone, call_summary) -> ToolOutcome:
+    def _escalation_crashed(exc, reason, urgency, guest_phone, call_summary, room_id=None) -> ToolOutcome:
         escalation_failure.raise_failure(
             escalation_failure.Failure(
                 host_user_id=host_user_id,
                 call_session_id=call_session_id,
                 property_name=None,
+                property_id=_uuid_or_none(room_id or state.selected_property_id),
                 reason=reason,
                 urgency=urgency,
                 service="escalation",
@@ -874,7 +875,7 @@ def build_voice_tools(
                 result = ToolOutcome.invalid_arguments(exc)
             except Exception as exc:  # noqa: BLE001 - whatever broke, the request must still reach someone
                 logger.exception("escalate_to_host failed for call_session_id={}", call_session_id)
-                result = _escalation_crashed(exc, reason, urgency, guest_phone or caller_number, call_summary)
+                result = _escalation_crashed(exc, reason, urgency, guest_phone or caller_number, call_summary, property_id)
             _note_escalation_failure(result)
         await params.result_callback(result)
 
