@@ -1,7 +1,7 @@
 """Readback before booking: nothing is sent to the guest to pay, and no booking request goes to the host, until the
 guest has heard the booking back and said a clear yes to it.
 
-  1. The first time send_payment_link (or an escalation that passes a booking request to the host) is called for a
+  1. The first time an escalation that passes a booking request to the host is called for a
      quote, it is REFUSED and the tool hands the agent one sentence built here, in code, from the stored quote
      (property or room type, dates, nights, guests, total, advance). The agent speaks it exactly (the reply is
      checked against it -- see property_recommendation_guard) and waits.

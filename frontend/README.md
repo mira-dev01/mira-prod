@@ -30,24 +30,6 @@ npm run lint
 origins are the Vercel URLs, so the real signed-in dashboard can only be used on a deployed Vercel URL
 (see "Deployment" in [`../docs/architecture.md`](../docs/architecture.md)).
 
-### Design preview mode (local UI work without signing in)
-
-```bash
-NEXT_PUBLIC_UI_PREVIEW=1 npm run dev -- -p 3100   # or the `frontend-preview` entry in ../.claude/launch.json
-                                                  # add ?me=503 (or 409 / 403 / 401) to /dashboard to see the account-problem screen
-```
-
-Opens `/dashboard/...` as a signed-in "HushStays" host with **invented sample data** — no backend, no
-Clerk. It exists to see layout and styling changes; it proves nothing about real data. How it works:
-`src/lib/ui-preview.ts` holds the fixtures and answers `GET` calls from `request()` in `src/lib/api.ts`
-(anything without a fixture returns a 404, so that card shows its error state — add a fixture when a
-page needs one; saves are accepted and ignored); `auth-context.tsx` pretends to be signed in and
-`proxy.ts` skips Clerk. It is gated on `NODE_ENV !== "production"`, so it is compiled out of
-`next build` and cannot be switched on in a deployed build.
-
-If a CSS change doesn't show up in `npm run dev` even after a restart, delete the gitignored build
-cache (`rm -rf .next`) and start again — the dev server can keep serving an old compiled stylesheet.
-
 ## Design system
 
 Read [`../PRODUCT.md`](../PRODUCT.md) (who this is for) and [`../DESIGN.md`](../DESIGN.md) (tokens,

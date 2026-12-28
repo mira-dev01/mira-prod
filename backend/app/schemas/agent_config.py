@@ -161,9 +161,8 @@ class BookingConfig(_Section):
     #   confirmed:  when the booking is confirmed by the rule above (payment verified, or the host confirms it) --
     #               how it has always worked;
     #   paid:       as soon as the payment provider says the link is paid, even if the host has yet to confirm;
-    #   link_sent:  the moment the payment link has been sent (Spacez).
     # A host can always mark a request as booked by hand in Booking requests, whatever this says.
-    active_when: Literal["confirmed", "paid", "link_sent"] = "confirmed"
+    active_when: Literal["confirmed", "paid"] = "confirmed"
 
 
 class PaymentConfig(_Section):

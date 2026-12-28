@@ -135,10 +135,7 @@ class User(UUIDPkMixin, TimestampMixin, Base):
     agent_config: Mapped[dict | None] = mapped_column(JSONB)
     # Last change to anything the agent says or does; stamped by app/services/agent_change_tracker.py.
     agent_customized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # The host's payment setup (Settings -> Billing): their Razorpay keys (the
-    # secret encrypted, see app/utils/secrets.py), the guest message wording and
-    # the notify-me switch. Separate from agent_config so a read of the Agent
-    # rules can never carry a secret. Shape owned by app/services/billing_service.py.
+    # Unused since payments were removed; the column goes with the 1.8 baseline migration.
     billing_config: Mapped[dict | None] = mapped_column(JSONB)
 
     # Host Memory: host-level negotiation/policy preferences (see

@@ -122,7 +122,7 @@ def _norm_name(value: str) -> str:
 # must not make every sentence about "the villa" a sentence about that property.
 _GENERIC_NAME_WORDS = frozenset(
     "the a an villa villas house home stay stays cottage apartment suite room rooms pool luxury modern modernistic "
-    "cosy cozy private beach farm homestay penthouse bhk spacez bungalow resort".split()
+    "cosy cozy private beach farm homestay penthouse bhk bungalow resort".split()
 )
 
 
@@ -133,7 +133,7 @@ def _short_names(property_) -> tuple[str, ...]:
 @lru_cache(maxsize=4096)
 def _names_from(spoken: str | None, display: str | None, name: str | None) -> tuple[str, ...]:
     """The ways a host would name this property in a sentence. Listings carry
-    long titles ("Casa Blu 4BHK Spacez Villa with Outdoor Pool & Garden") while
+    long titles ("Casa Blu 4BHK Villa with Outdoor Pool & Garden") while
     a host writes "Casa Blu", so the leading words of each name count: any
     prefix of two or more words (or a one-word name), as long as it holds at
     least one word that isn't generic ("villa", "the", ...)."""

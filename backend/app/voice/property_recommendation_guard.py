@@ -137,7 +137,6 @@ from app.voice import money_text
 # Any tool whose result (or the system-prompt portfolio listing feeding it) can
 # carry a property_id into context -- arms the UUID-stripping half of this guard.
 _ID_LEAK_TOOLS = {
-    "send_payment_link",
     "get_payment_status",
     "recommend_properties",
     "get_pricing",

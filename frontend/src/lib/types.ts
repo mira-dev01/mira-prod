@@ -823,7 +823,7 @@ export type AgentBusyCalls = {
   callback_wait_minutes: number;
 };
 
-export type ActiveWhen = "confirmed" | "paid" | "link_sent";
+export type ActiveWhen = "confirmed" | "paid";
 
 export type AgentConfig = {
   collect: AgentCollectConfig;
@@ -844,49 +844,7 @@ export type AgentConfigOut = {
   payment_overrides: Record<string, Partial<AgentConfig["payment"]>>;
 };
 
-// Settings -> Billing. The Razorpay secret never comes back from the server.
-export type BillingTemplateName = "payment_request" | "payment_success";
-export type BillingView = {
-  encryption_ready: boolean;
-  razorpay: { connected: boolean; key_id: string | null; mode: "live" | "test" | null; verified_at: string | null };
-  templates: Record<BillingTemplateName, { label: string; text: string; is_default: boolean; draft: string | null }>;
-  defaults: Record<BillingTemplateName, string>;
-  placeholders: { name: string; help: string }[];
-  notify_host_on_payment: boolean;
-  /** The "Online payments" capability (Settings -> Features) is switched on. */
-  capability_enabled: boolean;
-};
-
-export type PaymentRequestOut = {
-  id: string;
-  property_id: string;
-  property_name: string;
-  guest_name: string | null;
-  guest_phone: string | null;
-  check_in: string;
-  check_out: string;
-  total_amount: string;
-  amount_due: string;
-  kind: "full" | "advance";
-  status: "active" | "paid" | "expired" | "cancelled";
-  hold_expires_at: string;
-  paid_at: string | null;
-  short_url: string | null;
-  created_at: string;
-};
-
 // Leads -> Active bookings (GET /bookings/active). A booking is a closed lead (or one a verified payment booked).
-export type PaymentStateKey =
-  | "no_link"
-  | "link_pending"
-  | "link_sent"
-  | "delivery_failed"
-  | "payment_failed"
-  | "part_paid"
-  | "paid"
-  | "expired"
-  | "cancelled";
-
 export type ActiveBookingActivity = { id: string; message: string; urgency: string; created_at: string };
 
 export type ActiveBooking = {

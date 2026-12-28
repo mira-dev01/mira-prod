@@ -25,7 +25,7 @@ export const KIND_LABEL: Record<TicketKind, string> = {
   missed_call: "Call back",
   payment: "Payment",
   request: "Guest request", // availability / price / payment-link asks Mira could not settle on the call
-  stay_request: "Early / late", // Spacez only: early check-in / late check-out awaiting the team's yes or no
+  stay_request: "Early / late", // early check-in / late check-out awaiting the team's yes or no
 };
 
 export const PHASE_LABEL = { in_stay: "Checked in", upcoming: "Upcoming guest", checked_out: "Checked out" } as const;
