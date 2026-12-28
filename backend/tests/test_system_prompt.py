@@ -1,3 +1,4 @@
+import inspect
 import uuid
 from datetime import date, datetime
 
@@ -1332,3 +1333,10 @@ def test_the_prompt_thresholds_match_the_named_constants():
     assert f"{PLAIN_LIST_MAX_OPTIONS} or fewer" in rules
     assert f"{PLAIN_LIST_MAX_OPTIONS + 1} to {TIER_LIST_MAX_OPTIONS} options" in rules
     assert f"more than {TIER_LIST_MAX_OPTIONS} options" in rules
+
+
+def test_early_checkin_with_nothing_on_file_is_escalated_before_anything_is_promised():
+    from app.prompts import system_prompt
+
+    assert "if the\n  FAQ has nothing, call escalate_to_host first" in inspect.getsource(system_prompt)
+

@@ -121,6 +121,13 @@ async def test_hotel_guest_support_prompt_hides_max_guests_and_says_excluding_ta
     assert "base nightly rate: ₹3,500 excluding tax" in support
 
 
+def test_the_hotel_section_never_claims_someone_was_told_without_a_tool():
+    text = account_profiles._HOTEL_SECTION
+    assert "dispatch_technician" not in text  # removed with technician dispatch
+    assert "escalate_to_host" in text and "only after" in text
+    assert "has been informed" not in text
+
+
 def test_the_hotel_section_stays_small():
     section = account_profiles.prompt_section(User(email="x@example.com", account_profile="hotel", name="Leo"))
     assert len(section) / 4 < 400
