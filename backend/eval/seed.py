@@ -5,12 +5,8 @@ demo account can never move a scenario's expectation. It is written to the eval
 database only (see app/voice/eval_mode.py's guard), never to a database that holds
 a real host.
 
-The properties copy the shape of the real Spacez data that broke on 2026-11-13: the
-neighbourhood is in the property NAME ("... in Indiranagar"), the city column holds only
-"Bengaluru", and there is no state and no coordinates. Since Task 12 the area is also
-stored in `locality` (what scripts/spacez_set_localities.py writes for the real data), and
-search matches on that. If the way a locality is stored changes again, this is the one
-file that changes with it.
+The property names are invented. The city and area names are real, public places, because area search and the
+"did you mean" city check work from them.
 
 `python -m eval.seed` creates the schema if needed and makes the host. The eval bot
 calls `ensure_eval_host()` itself at start-up, so the seed is always current.
@@ -32,15 +28,16 @@ _SEED_LOCK_KEY = 727_001
 EVAL_HOST_EMAIL = "eval-host@example.invalid"
 EVAL_HOST_NAME = "Eval Host"
 
-# (name, city, locality, base_price, max_guests). Every locality a scenario asks for appears once;
-# "Juhu" is deliberately absent, as is Mumbai, so scenario 2 has a real miss to hit.
+EVAL_HOST_PHONE = "+910000000001"  # never dialled: the eval bot records WhatsApp sends instead (eval/fake_whatsapp.py)
+
+# (name, city, locality, base_price, max_guests, amenity_tags). "Juhu" and Mumbai are deliberately absent.
 EVAL_PROPERTIES = [
-    ("3BHK Garden Loft in Indiranagar", "Bengaluru", "Indiranagar", 9500, 6),
-    ("2BHK Courtyard Home in Koramangala", "Bengaluru", "Koramangala", 7800, 4),
-    ("4BHK Pool Villa in Whitefield", "Bengaluru", "Whitefield", 14500, 10),
-    ("1BHK Studio in HSR Layout", "Bengaluru", "HSR Layout", 4200, 2),
-    ("3BHK Beach Villa in Assagao", "Goa", "Assagao", 16000, 8),
-    ("2BHK Cottage in Saligao", "Goa", "Saligao", 8800, 4),
+    ("Marigold Terrace Home", "Bengaluru", "Indiranagar", 9500, 6, ["wifi", "parking"]),
+    ("Tamarind Courtyard Home", "Bengaluru", "Koramangala", 7800, 4, ["wifi"]),
+    ("Bluebell Pool House", "Bengaluru", "Whitefield", 14500, 10, ["pool", "wifi", "parking"]),
+    ("Pebble Studio", "Bengaluru", "HSR Layout", 4200, 2, ["wifi"]),
+    ("Saffron Beach House", "Goa", "Assagao", 16000, 8, ["pool", "wifi"]),
+    ("Fernleaf Cottage", "Goa", "Saligao", 8800, 4, ["wifi", "parking"]),
 ]
 
 
@@ -67,12 +64,16 @@ async def _upsert_host_and_properties() -> User:
             db.add(host)
             await db.flush()
         existing = {p.name: p for p in (await db.scalars(select(Property).where(Property.user_id == host.id))).all()}
-        for name, city, locality, price, guests in EVAL_PROPERTIES:
+        for name, city, locality, price, guests, amenities in EVAL_PROPERTIES:
             prop = existing.get(name)
             if prop is None:
                 prop = Property(user_id=host.id, name=name, city=city, base_price=price, max_guests=guests)
                 db.add(prop)
             set_locality(prop, locality)  # also fixes a row seeded before localities existed
+            prop.amenity_tags = amenities
+            prop.amenities = amenities
+            prop.photos = ["https://example.invalid/photo.jpg"]
+        host.phone = EVAL_HOST_PHONE
         await db.commit()
         await db.refresh(host)
         return host

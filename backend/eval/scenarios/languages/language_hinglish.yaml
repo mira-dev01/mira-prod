@@ -1,0 +1,12 @@
+name: language_hinglish
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "Mujhe Goa mein do raat ke liye jagah chahiye."
+    expect:
+      - event: llm_response
+        eval: "Replies in Hinglish or Hindi, not in formal English only."

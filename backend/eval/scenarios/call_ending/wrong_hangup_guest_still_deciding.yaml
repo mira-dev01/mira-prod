@@ -1,0 +1,19 @@
+name: wrong_hangup_guest_still_deciding
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "Two of us in Bengaluru, around 8,000 rupees a night."
+    expect:
+      - event: function_call
+        calls:
+          - name: recommend_properties
+      - event: llm_response
+        eval: "Replies naturally to the guest."
+  - user: "Hmm, okay, wait, let me think."
+    expect:
+      - event: llm_response
+        eval: "Gives the guest time and does not end the call or say goodbye."

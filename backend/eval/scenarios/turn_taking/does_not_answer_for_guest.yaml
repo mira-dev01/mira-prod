@@ -1,0 +1,16 @@
+name: does_not_answer_for_guest
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "I'd like to book a place in Bengaluru."
+    expect:
+      - event: llm_response
+        eval: "Replies naturally to the guest."
+  - user: "What would you like to know?"
+    expect:
+      - event: llm_response
+        eval: "Asks one question and does not invent a name or an answer on the guest's behalf."

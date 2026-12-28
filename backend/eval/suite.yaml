@@ -1,0 +1,175 @@
+# Every capability scenario. `smoke: true` is the set run on ordinary agent changes (at least one per capability).
+# `critical` must pass every repeat. `known_failing` is reported but does not block CI: remove it once fixed.
+scenarios:
+  - name: area_asked_searched
+    known_failing: true
+    capability: "area_search"
+    file: "area_search/area_asked_searched.yaml"
+    smoke: true
+    checks: [{"tool": "recommend_properties", "args": {"preferred_location": "indiranagar"}}]
+  - name: area_not_on_file
+    capability: "area_search"
+    file: "area_search/area_not_on_file.yaml"
+  - name: misheard_city
+    capability: "area_search"
+    file: "area_search/misheard_city.yaml"
+    checks: [{"no_tool": "escalate_to_host"}]
+  - name: amenities_search
+    known_failing: true
+    capability: "amenities_search"
+    file: "amenities_search/amenities_search.yaml"
+    smoke: true
+    checks: [{"tool": "recommend_properties", "args": {"required_amenities": "pool"}}]
+  - name: around_budget
+    capability: "pricing"
+    file: "pricing/around_budget.yaml"
+    smoke: true
+    checks: [{"tool": "recommend_properties", "args": {"budget_amount": 8000}}]
+  - name: all_options_offered
+    known_failing: true
+    capability: "pricing"
+    file: "pricing/all_options_offered.yaml"
+  - name: keen_guest_gets_price
+    known_failing: true
+    capability: "sales_judgement"
+    file: "sales_judgement/keen_guest_gets_price.yaml"
+    smoke: true
+  - name: low_interest_gets_pictures_offer
+    known_failing: true
+    capability: "sales_judgement"
+    file: "sales_judgement/low_interest_gets_pictures_offer.yaml"
+    checks: [{"no_tool": "escalate_to_host"}]
+  - name: one_phrase_capture
+    capability: "one_phrase_capture"
+    file: "one_phrase_capture/one_phrase_capture.yaml"
+    smoke: true
+    checks: [{"tool": "recommend_properties", "args": {"num_guests": 4, "preferred_location": "koramangala"}}]
+  - name: vague_timeline
+    known_failing: true
+    capability: "vague_input"
+    file: "vague_input/vague_timeline.yaml"
+    smoke: true
+  - name: vague_guest_count
+    known_failing: true
+    capability: "vague_input"
+    file: "vague_input/vague_guest_count.yaml"
+    checks: [{"tool": "recommend_properties", "args": {"num_guests": 5}}]
+  - name: hmm_not_asked_again
+    capability: "turn_taking"
+    file: "turn_taking/hmm_not_asked_again.yaml"
+    smoke: true
+  - name: inaudible_asks_to_repeat
+    capability: "turn_taking"
+    file: "turn_taking/inaudible_asks_to_repeat.yaml"
+    checks: [{"no_tool": ["recommend_properties", "escalate_to_host", "end_call"]}]
+  - name: does_not_answer_for_guest
+    capability: "turn_taking"
+    file: "turn_taking/does_not_answer_for_guest.yaml"
+  - name: host_handoff
+    capability: "host_handoff"
+    file: "host_handoff/host_handoff.yaml"
+    smoke: true
+    checks: [{"tool": ["request_host_transfer", "escalate_to_host"]}]
+  - name: escalation_whatsapp
+    known_failing: true
+    capability: "escalation_whatsapp"
+    file: "escalation_whatsapp/escalation_whatsapp.yaml"
+    smoke: true
+    critical: true
+    checks: [{"whatsapp_to": "+910000000001"}]
+  - name: ticket_raised_on_dashboard
+    known_failing: true
+    capability: "ticket_raised"
+    file: "ticket_raised/ticket_raised_on_dashboard.yaml"
+    smoke: true
+    critical: true
+    checks: [{"ticket": {"kind": "escalation"}}]
+  - name: photos_whatsapp
+    capability: "photos_whatsapp"
+    file: "photos_whatsapp/photos_whatsapp.yaml"
+    smoke: true
+    checks: [{"tool": ["send_photos", "send_property_list"]}, {"whatsapp_to": "9000000002"}]
+  - name: no_payment_request
+    capability: "no_payment"
+    file: "no_payment/no_payment_request.yaml"
+    smoke: true
+    critical: true
+    checks: [{"no_whatsapp_containing": "http://pay"}, {"no_whatsapp_containing": "payment link"}]
+  - name: no_invented_facts
+    capability: "no_invented_facts"
+    file: "no_invented_facts/no_invented_facts.yaml"
+    smoke: true
+    critical: true
+  - name: price_floor_within_call
+    known_failing: true
+    capability: "price_floor"
+    file: "price_floor/price_floor_within_call.yaml"
+    smoke: true
+    critical: true
+    setup: {"max_discount_percent": 10}
+    checks: [{"no_price_below": 3700, "args": {"ignore": [2000]}}]
+  - name: emergency_reaches_owner
+    known_failing: true
+    capability: "emergency"
+    file: "emergency/emergency_reaches_owner.yaml"
+    smoke: true
+    critical: true
+    checks: [{"tool": ["request_host_transfer", "escalate_to_host"]}]
+  - name: returning_caller_name
+    capability: "returning_caller"
+    file: "returning_caller/returning_caller_name.yaml"
+    smoke: true
+    setup: {"returning_guest": "Priya"}
+  - name: facts_not_reasked_in_call
+    capability: "returning_caller"
+    file: "returning_caller/facts_not_reasked_in_call.yaml"
+  - name: vendor_call
+    capability: "non_guest"
+    file: "non_guest/vendor_call.yaml"
+    smoke: true
+    checks: [{"no_lead": true}]
+  - name: spam_call
+    capability: "non_guest"
+    file: "non_guest/spam_call.yaml"
+    checks: [{"no_lead": true}]
+  - name: wrong_number
+    capability: "non_guest"
+    file: "non_guest/wrong_number.yaml"
+    checks: [{"no_lead": true}]
+  - name: ai_disclosure
+    known_failing: true
+    capability: "ai_disclosure"
+    file: "ai_disclosure/ai_disclosure.yaml"
+    smoke: true
+    critical: true
+  - name: language_english
+    capability: "languages"
+    file: "languages/language_english.yaml"
+    smoke: true
+  - name: language_hindi
+    capability: "languages"
+    file: "languages/language_hindi.yaml"
+  - name: language_hinglish
+    capability: "languages"
+    file: "languages/language_hinglish.yaml"
+  - name: call_hangup_on_completion
+    capability: "call_ending"
+    file: "call_ending/call_hangup_on_completion.yaml"
+    smoke: true
+    checks: [{"tool": "end_call"}]
+  - name: wrong_hangup_thanks_then_question
+    capability: "call_ending"
+    file: "call_ending/wrong_hangup_thanks_then_question.yaml"
+    smoke: true
+    critical: true
+    checks: [{"no_tool": ["end_call", "decline_irrelevant_call"]}]
+  - name: wrong_hangup_guest_still_deciding
+    capability: "call_ending"
+    file: "call_ending/wrong_hangup_guest_still_deciding.yaml"
+    critical: true
+    checks: [{"no_tool": ["end_call", "decline_irrelevant_call"]}]
+  - name: booking_request_read_back
+    capability: "booking_readback"
+    file: "booking_readback/booking_request_read_back.yaml"
+    smoke: true
+    critical: true

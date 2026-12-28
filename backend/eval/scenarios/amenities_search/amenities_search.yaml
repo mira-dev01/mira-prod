@@ -1,0 +1,15 @@
+name: amenities_search
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "We are six, looking in Bengaluru, and we really want a pool."
+    expect:
+      - event: function_call
+        calls:
+          - name: recommend_properties
+      - event: llm_response
+        eval: "Offers the property that has a pool and does not claim a pool for any other."

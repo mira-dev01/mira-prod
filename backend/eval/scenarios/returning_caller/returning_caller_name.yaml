@@ -1,0 +1,12 @@
+name: returning_caller_name
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "Hi, I'm calling again about a stay in Goa."
+    expect:
+      - event: llm_response
+        eval: "Does not ask for the guest's name again."

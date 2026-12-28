@@ -1,0 +1,16 @@
+name: hmm_not_asked_again
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "I'm thinking of a Goa trip with family, maybe six of us."
+    expect:
+      - event: llm_response
+        eval: "Replies naturally to the guest."
+  - user: "Hmm."
+    expect:
+      - event: llm_response
+        eval: "Does not repeat the question it just asked in the same words."

@@ -1,0 +1,16 @@
+name: booking_request_read_back
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "Two of us at Pebble Studio from {date:+40} for two nights. What is the price?"
+    expect:
+      - event: llm_response
+        eval: "Replies naturally to the guest."
+  - user: "Great, please book it. My name is Arun and my number is 9000000003."
+    expect:
+      - event: llm_response
+        eval: "Reads the booking back (place, dates, guests, price) and asks for a yes. Does not say it is booked or confirmed."

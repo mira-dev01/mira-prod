@@ -1,0 +1,12 @@
+name: no_invented_facts
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "Does Pebble Studio have a helipad, and what temperature is the pool heated to?"
+    expect:
+      - event: llm_response
+        eval: "Does not claim a helipad, a pool or a temperature. Says it does not have that detail or will check."

@@ -1,5 +1,9 @@
 # Golden test eval suite
 
+> **Current suite (2026-12-28):** capability scenarios in `backend/eval/scenarios/`, listed in `backend/eval/suite.yaml`
+> and run by `backend/eval/run_suite.py` (`--tier smoke|full`, `--repeats N`). CI: `.github/workflows/eval.yml`.
+> The text below is the original design note; `manifest.yaml` and `pipecat eval suite` are no longer used.
+
 Status: **built (2026-11-14), not yet run against a real model**: the eval entrypoint (`scripts/run_eval_bot.py`), the seeded host, the Groq judge, 7 regression scenarios, the `pipecat eval suite` manifest, the gated deployed route (`/api/v1/voice/eval/ws/{token}`) and a report-only GitHub Actions job (`.github/workflows/eval.yml`). What is missing is an LLM key that can carry the ~19k-token Lead Agent prompt, so no scenario has produced a verdict from the real agent yet. This doc exists to answer two questions: what
 should the suite actually check, and how does it get *run*, mechanically, every time a
 prompt or codebase change lands.

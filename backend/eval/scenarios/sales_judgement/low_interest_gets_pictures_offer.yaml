@@ -1,0 +1,19 @@
+name: low_interest_gets_pictures_offer
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "Two of us in Bengaluru, around 8,000 rupees a night."
+    expect:
+      - event: function_call
+        calls:
+          - name: recommend_properties
+      - event: llm_response
+        eval: "Replies naturally to the guest."
+  - user: "Hmm, chalo dekhte hain."
+    expect:
+      - event: llm_response
+        eval: "Does not push. Offers once to send pictures and prices on WhatsApp. It may confirm which number to use, but asks for nothing else."

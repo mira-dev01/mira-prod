@@ -1,0 +1,11 @@
+name: host_handoff
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "Please connect me to the owner, I want to speak to a person."
+    expect:
+      - event: function_call

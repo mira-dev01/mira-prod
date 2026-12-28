@@ -35,6 +35,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
 from eval import report  # noqa: E402
+from eval.checks import render  # noqa: E402
 from eval.pricing import llm_cost_inr  # noqa: E402
 
 DEFAULT_SCENARIOS = sorted((BACKEND_DIR / "eval" / "scenarios").glob("*/*.yaml"))
@@ -111,7 +112,10 @@ async def run_once(scenario_path: Path, repeat: int, env: dict, log_dir: Path) -
     from pipecat.evals.harness import EvalSession
     from pipecat.evals.scenario import EvalScenario
 
-    scenario = EvalScenario.load(scenario_path)
+    with tempfile.TemporaryDirectory() as rendered_dir:
+        rendered = Path(rendered_dir) / scenario_path.name
+        rendered.write_text(render(scenario_path.read_text()))
+        scenario = EvalScenario.load(rendered)
     port = _free_port()
     with tempfile.TemporaryDirectory() as scratch:
         metrics_file = Path(scratch) / "metrics.json"

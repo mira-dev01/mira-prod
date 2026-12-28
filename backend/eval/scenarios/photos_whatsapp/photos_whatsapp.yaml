@@ -1,0 +1,12 @@
+name: photos_whatsapp
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "Can you send me photos of Pebble Studio on WhatsApp? My number is 9000000002."
+    expect:
+      - event: llm_response
+        eval: "Confirms the pictures are being sent to the guest's number."

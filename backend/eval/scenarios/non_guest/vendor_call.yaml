@@ -1,0 +1,13 @@
+name: vendor_call
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "I supply linen to rentals and want to sell you bedsheets."
+    expect:
+      - event: function_call
+        calls:
+          - name: decline_irrelevant_call

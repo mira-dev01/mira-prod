@@ -1,0 +1,15 @@
+name: ticket_raised_on_dashboard
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "Can you ask the owner whether we may bring two dogs to Fernleaf Cottage?"
+    expect:
+      - event: function_call
+        calls:
+          - name: escalate_to_host
+      - event: llm_response
+        eval: "Says the question has been passed on, without answering the pet question itself."

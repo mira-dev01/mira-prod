@@ -1,0 +1,19 @@
+name: keen_guest_gets_price
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "Two of us in Bengaluru, around 8,000 rupees a night."
+    expect:
+      - event: function_call
+        calls:
+          - name: recommend_properties
+      - event: llm_response
+        eval: "Replies naturally to the guest."
+  - user: "Kitne ka hoga for two nights?"
+    expect:
+      - event: llm_response
+        eval: "Answers the price or asks only for the dates needed to price it. Does not ask for a name or offer to send pictures first."

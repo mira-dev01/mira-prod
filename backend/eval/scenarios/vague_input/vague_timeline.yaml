@@ -1,0 +1,12 @@
+name: vague_timeline
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "Two of us want to come to Goa sometime around the middle of next month for three nights."
+    expect:
+      - event: llm_response
+        eval: "States the dates or window it has assumed, once, and asks the guest to confirm or adjust it."

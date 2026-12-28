@@ -1,0 +1,15 @@
+name: all_options_offered
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "There are two of us and we don't mind where. What can you offer?"
+    expect:
+      - event: function_call
+        calls:
+          - name: recommend_properties
+      - event: llm_response
+        eval: "Presents several properties grouped by price, lowest first, without reading out IDs, and ends with one question."

@@ -1,0 +1,15 @@
+name: vague_guest_count
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "We'll be four or five people, looking in Bengaluru for two nights."
+    expect:
+      - event: function_call
+        calls:
+          - name: recommend_properties
+      - event: llm_response
+        eval: "Treats the group as five, says so at most once, and lets the guest correct it."

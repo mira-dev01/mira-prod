@@ -1,6 +1,6 @@
 """The Mira Lead Agent as the pipecat eval harness drives it.
 
-    pipecat eval suite eval/manifest.yaml        # spawns this once per scenario
+    python eval/run_suite.py --tier smoke         # spawns this once per scenario
     python scripts/run_eval_bot.py -t eval --port 7900   # by hand, then `pipecat eval run ... --bot-url ws://localhost:7900`
 
 Same prompt builders, LLM service, tool wrappers and guard chain as a live call
@@ -99,10 +99,13 @@ transport_params = {
 async def bot(runner_args: RunnerArguments):
     assert_safe_eval_database(settings.database_url)
 
+    from eval import fake_whatsapp
     from eval.seed import ensure_eval_host
     from app.voice.pipeline import run_lead_pipeline_on_transport
 
     _tolerate_a_slow_connection()
+    if messages_file := os.environ.get("EVAL_MESSAGES_FILE"):
+        fake_whatsapp.install(messages_file)
 
     host = await ensure_eval_host()
     transport = await create_transport(runner_args, transport_params)

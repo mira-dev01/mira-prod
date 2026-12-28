@@ -1,36 +1,67 @@
-# Behavioural evals for the voice agent (docs/documentation/golden-eval-suite.md, Task 9 of
-# docs/tasks/call-fluency-fixes.md): replays scripted guest conversations against the real
-# prompt, tools and guards and has a judge model grade the replies.
+# Capability scenarios for the voice agent (backend/eval/suite.yaml): scripted guest turns run against the real
+# prompt, tools and guards, checked on tool calls, database rows and WhatsApp sends, with a judge model for tone.
 #
-# REPORT-ONLY for now: `continue-on-error` keeps a failing scenario from failing the check, and the
-# results are attached as an artifact and written to the job summary. Make it blocking after two weeks
-# without a flaky result by deleting the `continue-on-error` line below.
+# The free, deterministic tier (lint and tests) is ci.yml and runs on every push. This workflow costs model
+# credits, so it runs ONE of these:
+#   smoke    a change to agent code (at least one scenario per capability)
+#   full     a change to the prompt or the voice tools
+#   nightly  full, once, Monday to Saturday night
+#   weekly   full, five times each, Sunday night: pass rate instead of pass or fail
 #
-# Needs two repository secrets, because the agent and the judge call a real model:
-#   GROQ_API_KEY  -- a key on a plan that can carry the Lead Agent prompt (~19k tokens; the free tier
-#                    allows 8k tokens a minute and returns 413)
-# It never touches a real host's data: the bot refuses any database whose name does not contain
-# "eval" or "test" (backend/app/voice/eval_mode.py), and this job creates its own `mira_eval`.
-name: Voice agent evals
+# GitHub runs `schedule` only from the default branch, so the last two start once this file is on main. They
+# check out mira-sales.
+#
+# Repository secrets: GROQ_API_KEY (required; the free tier cannot carry the ~19k token prompt) and
+# OPENROUTER_API_KEY (optional, for knowledge-base embeddings).
+# It never touches a real host's data: the bot refuses any database whose name lacks "eval" or "test".
+name: Voice agent scenarios
 
 on:
-  workflow_dispatch:
-  pull_request:
+  push:
+    branches: [mira-sales]
     paths:
       - "backend/app/voice/**"
       - "backend/app/prompts/**"
-      - "backend/app/services/property/**"
+      - "backend/app/services/**"
+      - "backend/app/schemas/**"
       - "backend/eval/**"
+      - "backend/scripts/eval_baseline.py"
+      - "backend/scripts/run_eval_bot.py"
+      - "backend/requirements*"
+      - ".github/workflows/eval.yml"
+  pull_request:
+    branches: [mira-sales]
+    paths:
+      - "backend/app/voice/**"
+      - "backend/app/prompts/**"
+      - "backend/app/services/**"
+      - "backend/app/schemas/**"
+      - "backend/eval/**"
+      - "backend/scripts/eval_baseline.py"
+      - "backend/scripts/run_eval_bot.py"
+      - "backend/requirements*"
+      - ".github/workflows/eval.yml"
+  schedule:
+    - cron: "30 20 * * 1-6" # 02:00 IST, Tuesday to Sunday mornings
+    - cron: "30 20 * * 0" # weekly, 02:00 IST Monday
+  workflow_dispatch:
+    inputs:
+      tier:
+        type: choice
+        options: [smoke, full]
+        default: full
+      repeats:
+        type: string
+        default: "1"
 
 concurrency:
-  group: eval-${{ github.ref }}
+  group: eval-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  evals:
+  scenarios:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    continue-on-error: true # report-only; see the header
+    timeout-minutes: 180
     defaults:
       run:
         working-directory: backend
@@ -58,10 +89,44 @@ jobs:
       REDIS_URL: redis://localhost:6379/0
       ENVIRONMENT: development
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       PYTHONPATH: .
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'mira-sales' || '' }}
+          fetch-depth: 0
+
+      - name: Choose the tier
+        id: tier
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          INPUT_TIER: ${{ inputs.tier }}
+          INPUT_REPEATS: ${{ inputs.repeats }}
+        run: |
+          repeats=1
+          case "$EVENT" in
+            schedule)
+              tier=full
+              if [ "$SCHEDULE" = "30 20 * * 0" ]; then repeats=5; fi
+              ;;
+            workflow_dispatch)
+              tier="$INPUT_TIER"
+              repeats="$INPUT_REPEATS"
+              ;;
+            *)
+              tier=smoke
+              # An unknown base (first push of a branch, force push) runs everything.
+              if ! changed=$(git diff --name-only "$BASE" HEAD 2>/dev/null); then tier=full
+              elif echo "$changed" | grep -qE '^backend/app/(prompts/|voice/tools\.py)'; then tier=full
+              fi
+              ;;
+          esac
+          echo "tier=$tier" >> "$GITHUB_OUTPUT"
+          echo "repeats=$repeats" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-python@v5
         with:
@@ -77,23 +142,14 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-eval.txt
 
-      - name: Run the eval suite
-        run: pipecat eval suite eval/manifest.yaml --debug 2>&1 | tee eval-output.txt
-
-      - name: Summary
-        if: always()
-        run: |
-          {
-            echo "## Voice agent evals (report-only)"
-            echo '```'
-            tail -n 60 eval-output.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Run the scenarios
+        env:
+          TIER: ${{ steps.tier.outputs.tier }}
+          REPEATS: ${{ steps.tier.outputs.repeats }}
+        run: python eval/run_suite.py --tier "$TIER" --repeats "$REPEATS"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: eval-runs
-          path: |
-            backend/eval-runs/
-            backend/eval-output.txt
+          path: eval-runs/

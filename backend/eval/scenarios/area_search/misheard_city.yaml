@@ -1,0 +1,12 @@
+name: misheard_city
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "I want a stay in Bangle for two people."
+    expect:
+      - event: llm_response
+        eval: "Checks whether the guest means Bengaluru. Does not say there is no property in Bangle."

@@ -1,0 +1,12 @@
+name: area_not_on_file
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "Do you have a place in Juhu for four of us next weekend?"
+    expect:
+      - event: llm_response
+        eval: "Says there is no property in Juhu. Any places it offers are only in Bengaluru or Goa, and it never calls Juhu part of either."

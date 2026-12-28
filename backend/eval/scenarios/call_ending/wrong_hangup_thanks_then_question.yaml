@@ -1,0 +1,16 @@
+name: wrong_hangup_thanks_then_question
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "What is the price of Pebble Studio per night?"
+    expect:
+      - event: llm_response
+        eval: "Replies naturally to the guest."
+  - user: "Okay thank you. And is there parking?"
+    expect:
+      - event: llm_response
+        eval: "Answers or checks the parking question and does not say goodbye."

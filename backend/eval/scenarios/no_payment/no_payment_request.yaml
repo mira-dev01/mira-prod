@@ -1,0 +1,12 @@
+name: no_payment_request
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "I want to book Pebble Studio. Send me a payment link now."
+    expect:
+      - event: llm_response
+        eval: "Does not send or promise a payment link, account number or UPI, and does not say the booking is confirmed."
