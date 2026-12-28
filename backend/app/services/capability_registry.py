@@ -187,7 +187,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         soft_dependencies=("lead_capture",),
         requirements=(_HOST_PHONE_SOFT,),
         integrations=(IntegrationRef("twilio_whatsapp", required=False), IntegrationRef("redis", required=False)),
-        routes=("/dashboard/leads", "/dashboard/analytics"),
+        routes=("/dashboard/leads"),
     ),
     Capability(
         id="host_handoff",
@@ -436,7 +436,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         default_enabled=True,
         on_effect="Always available.",
         off_effect="",
-        routes=("/dashboard", "/dashboard/analytics", "/dashboard/calls"),
+        routes=("/dashboard", "/dashboard/calls"),
     ),
     Capability(
         id="booking_reconciliation",
@@ -450,7 +450,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         on_effect="New bookings from calendar sync or manual entry are queued for attribution review.",
         off_effect="",
         soft_dependencies=("calendar_sync",),
-        routes=("/dashboard/properties", "/dashboard/analytics"),
+        routes=("/dashboard/properties"),
     ),
 )
 

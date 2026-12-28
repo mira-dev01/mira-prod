@@ -79,23 +79,6 @@ async def test_lead_agent_call_with_no_property_appears_in_calls_list(client, au
     assert get_resp.json()["transcript"] == "assistant: Hi! | user: Hello"
 
 
-async def test_lead_agent_call_counts_in_analytics_summary(client, auth_headers, test_user, db_session):
-    session = CallSession(
-        exotel_call_id="lead-agent-call-2",
-        user_id=test_user.id,
-        property_id=None,
-        caller_number="+919999999999",
-        status="completed",
-    )
-    db_session.add(session)
-    await db_session.commit()
-
-    resp = await client.get("/api/v1/analytics/summary", headers=auth_headers)
-    assert resp.status_code == 200
-    assert resp.json()["total_calls"] >= 1
-    assert resp.json()["completed_calls"] >= 1
-
-
 async def test_lead_agent_call_guest_appears_in_guests_list(client, auth_headers, test_user, db_session):
     guest = GuestProfile(phone="+919999999999")
     db_session.add(guest)

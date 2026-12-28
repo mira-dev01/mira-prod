@@ -27,7 +27,6 @@ from app.api.v1 import (
     notification_settings,
     notifications,
     onboarding,
-    preferences,
     pricing,
     properties,
     take_call,
@@ -404,7 +403,6 @@ app.include_router(agent_config.router, prefix=API_PREFIX)
 app.include_router(policies.router, prefix=API_PREFIX)
 app.include_router(tickets.router, prefix=API_PREFIX)
 app.include_router(onboarding.router, prefix=API_PREFIX)
-app.include_router(preferences.router, prefix=API_PREFIX)
 app.include_router(notification_settings.router, prefix=API_PREFIX)
 app.include_router(voice.router, prefix=API_PREFIX)
 app.include_router(take_call.router, prefix=API_PREFIX)

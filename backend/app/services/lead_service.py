@@ -506,10 +506,9 @@ async def objection_conversion_analytics(
     a flat rate that hides whether the objection was actually a dealbreaker.
 
     Takes date_range (app/api/v1/common.py's DateRange, same helper
-    analytics_summary already uses) rather than a bucket: str granularity
-    param -- this function's output has no time-series/trend dimension
-    (unlike quality_event_analytics's over_time), so a bucket param would
-    be dead weight; a start/end window filter is what this task actually
+    the other analytics routes use) rather than a bucket: str granularity
+    param -- this function's output has no time-series/trend dimension, so
+    a bucket param would be dead weight; a start/end window filter is what this task actually
     needs.
 
     Uses raw SQL (sqlalchemy.text, still fully parameter-bound -- never

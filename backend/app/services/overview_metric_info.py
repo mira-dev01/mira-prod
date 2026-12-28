@@ -2,9 +2,7 @@
 from -- the text behind the hover info on every Overview card.
 
 GET /analytics/overview returns this alongside the numbers, so the card and its
-explanation come from one response and cannot drift apart. Metrics the Analytics
-page already defines (occupancy, revenue, ADR, upcoming revenue, booking funnel)
-reuse that registry's wording instead of restating it; the rest are defined here.
+explanation come from one response and cannot drift apart.
 Keep each `formula` in step with the function in analytics_service.py that
 computes the number.
 
@@ -15,8 +13,6 @@ window:
 
 from dataclasses import asdict, dataclass
 from typing import Literal
-
-from app.services.analytics_widget_registry import METRICS_BY_ID
 
 Window = Literal["period", "now"]
 
@@ -31,14 +27,23 @@ class OverviewMetricInfo:
     window: Window
 
 
-def _from_registry(metric_id: str, source: str, window: Window) -> OverviewMetricInfo:
-    metric = METRICS_BY_ID[metric_id]
-    return OverviewMetricInfo(metric_id, metric.label, metric.description, metric.formula, source, window)
-
-
 OVERVIEW_METRIC_INFO: tuple[OverviewMetricInfo, ...] = (
-    _from_registry("revenue", "Bookings (confirmed final price)", "period"),
-    _from_registry("upcoming_revenue", "Bookings (confirmed final price)", "now"),
+    OverviewMetricInfo(
+        "revenue",
+        'Revenue',
+        'Confirmed booking revenue earned in this period.',
+        'Σ confirmed final price × (nights in this period ÷ stay length), for stays overlapping the period.',
+        "Bookings (confirmed final price)",
+        "period",
+    ),
+    OverviewMetricInfo(
+        "upcoming_revenue",
+        'Upcoming revenue',
+        "Revenue from confirmed stays that haven't finished yet.",
+        'Σ confirmed final price of reservations checking out after today.',
+        "Bookings (confirmed final price)",
+        "now",
+    ),
     OverviewMetricInfo(
         "booked_value",
         "Booked value",
@@ -49,8 +54,22 @@ OVERVIEW_METRIC_INFO: tuple[OverviewMetricInfo, ...] = (
         "Bookings (confirmed final price)",
         "period",
     ),
-    _from_registry("occupancy", "Bookings and blocked dates on your property calendars", "period"),
-    _from_registry("adr", "Bookings (confirmed final price)", "period"),
+    OverviewMetricInfo(
+        "occupancy",
+        'Occupancy',
+        'Share of available nights that were booked.',
+        'Booked nights ÷ available nights. Available nights = properties × days in range − blocked nights.',
+        "Bookings and blocked dates on your property calendars",
+        "period",
+    ),
+    OverviewMetricInfo(
+        "adr",
+        'ADR',
+        'Average daily rate: what a booked night earned.',
+        'Revenue ÷ booked nights with a confirmed price.',
+        "Bookings (confirmed final price)",
+        "period",
+    ),
     OverviewMetricInfo(
         "leads",
         "Leads",
@@ -78,7 +97,14 @@ OVERVIEW_METRIC_INFO: tuple[OverviewMetricInfo, ...] = (
         "Call sessions, tickets and unanswered questions",
         "period",
     ),
-    _from_registry("booking_funnel", "Mira conversations, leads and confirmed bookings", "period"),
+    OverviewMetricInfo(
+        "booking_funnel",
+        'Booking funnel',
+        'How Mira conversations progress to bookings.',
+        'Conversations at each of six stages, from first call to confirmed booking; each shows its share of the previous stage.',
+        "Mira conversations, leads and confirmed bookings",
+        "period",
+    ),
     OverviewMetricInfo(
         "recent_calls",
         "Recent call activity",

@@ -338,9 +338,7 @@ async def host_capabilities(db: AsyncSession, user: User) -> HostCapabilitiesOut
 
 async def usable_capability_ids(db: AsyncSession, user: User) -> set[str]:
     """Capabilities that are enabled AND available (required integrations
-    connected) for the host -- the eligibility input for navigation and
-    Overview widgets (app/services/ui_preferences_service.py), so layout
-    never re-derives capability state on its own."""
+    connected) for the host."""
     snap = await load_snapshot(db, user)
     usable = set()
     for cap in CAPABILITIES:
