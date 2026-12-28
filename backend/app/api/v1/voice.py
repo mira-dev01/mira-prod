@@ -86,7 +86,7 @@ async def transcribe_dictation(
 
 
 def ice_servers_payload() -> list[dict]:
-    """`_ice_servers()` as plain JSON for a browser's RTCPeerConnection (the dashboard test page and the demo call)."""
+    """`_ice_servers()` as plain JSON for a browser's RTCPeerConnection (the dashboard test page)."""
     return [
         {"urls": server.urls, "username": server.username or "", "credential": server.credential or ""}
         for server in _ice_servers()

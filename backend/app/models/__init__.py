@@ -2,7 +2,6 @@ from app.models.admin import AdminLoginCode, AdminServiceSetting
 from app.models.booking import Booking
 from app.models.call_quality_event import CallQualityEvent
 from app.models.call_session import CallSession
-from app.models.demo_call import DemoCallRequest
 from app.models.faq_entry import FaqEntry
 from app.models.guest_profile import GuestProfile
 from app.models.host_capability import HostCapability
@@ -30,7 +29,6 @@ __all__ = [
     "Booking",
     "CallQualityEvent",
     "CallSession",
-    "DemoCallRequest",
     "FaqEntry",
     "GuestProfile",
     "HostCapability",
