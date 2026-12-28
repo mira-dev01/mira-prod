@@ -53,7 +53,23 @@ class Failure:
     occurred_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
+# (call, what failed, why the guest asked) already being handled, so the model calling the tool again does not
+# message everyone again. Per process, which is where a live call stays; bounded so it cannot grow for ever.
+_handled: dict[tuple, None] = {}
+_HANDLED_MAX = 1000
+
+
+def _key(failure: Failure) -> tuple:
+    return (failure.call_session_id, failure.service, failure.reason.strip().lower())
+
+
 def raise_failure(failure: Failure) -> None:
+    if failure.call_session_id is not None:
+        if _key(failure) in _handled:
+            return
+        _handled[_key(failure)] = None
+        if len(_handled) > _HANDLED_MAX:
+            _handled.pop(next(iter(_handled)))
     logger.error(
         "ESCALATION FAILURE service={} call_session_id={} property={} error={}",
         failure.service,
@@ -79,6 +95,8 @@ async def handle(failure: Failure) -> None:
         if delivered:
             reached_by = channel
             break
+    if reached_by is None:
+        _handled.pop(_key(failure), None)  # nobody has it yet: a later attempt tries again
     await _email_developers(failure, attempts, reached_by)
     await _record_result(event_id, attempts, reached_by)
 

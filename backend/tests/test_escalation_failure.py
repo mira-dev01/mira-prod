@@ -338,3 +338,30 @@ async def test_the_approved_whatsapp_template_is_used_when_there_is_one(
     [(to, variables)] = outbox.templates
     assert to == SALES and variables["3"] == "Lake Villa" and variables["4"].startswith("TICKET NOT RAISED")
     assert all(value and "\n" not in value for value in variables.values())
+
+
+async def test_the_same_failed_request_in_one_call_alerts_once(test_user, test_call_session, outbox, monkeypatch):
+    started = []
+    monkeypatch.setattr(escalation_failure.background, "spawn", started.append)
+
+    escalation_failure.raise_failure(_failure(test_user, test_call_session))
+    escalation_failure.raise_failure(_failure(test_user, test_call_session, reason="  late CHECK-IN "))
+    escalation_failure.raise_failure(_failure(test_user, test_call_session, reason="Broken geyser"))
+    for chain in started:
+        await chain
+
+    assert len(started) == 2 and len(await _events(test_call_session.id)) == 2
+    assert [to for to, _ in outbox.whatsapp] == [SALES, SALES]
+
+
+async def test_a_request_that_reached_nobody_is_tried_again(test_user, test_call_session, outbox, monkeypatch):
+    started = []
+    monkeypatch.setattr(escalation_failure.background, "spawn", started.append)
+    outbox.down = {SALES, HOST_PHONE, "host@example.com"}
+
+    escalation_failure.raise_failure(_failure(test_user, test_call_session))
+    await started[0]
+    escalation_failure.raise_failure(_failure(test_user, test_call_session))
+    await started[1]
+
+    assert len(started) == 2
