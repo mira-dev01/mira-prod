@@ -1,12 +1,6 @@
 import type {
   ActiveBookingsOut,
   AirbnbUrlImportStatus,
-  AnalyticsEntryInput,
-  AnalyticsLayout,
-  AnalyticsDashboard,
-  AnalyticsSummary,
-  AnalyticsTimeseries,
-  AnalyticsTimeseriesMetric,
   BookingCreate,
   BookingKind,
   StayScope,
@@ -41,8 +35,6 @@ import type {
   HostOnboardingResponse,
   LeadOut,
   LeadUpdate,
-  NavigationPreferences,
-  NavigationPreferencesUpdate,
   NegotiationPolicyParseResponse,
   NegotiationRuleOut,
   NegotiationRuleUpdate,
@@ -50,8 +42,6 @@ import type {
   NotificationSettings,
   NotificationOut,
   OverviewData,
-  OverviewLayout,
-  OverviewLayoutUpdate,
   ObjectionInsights,
   OnboardingProgressUpdate,
   OnboardingState,
@@ -225,23 +215,6 @@ export const api = {
       request<OnboardingState>("/onboarding", { method: "PUT", body: JSON.stringify(data) }),
     complete: () => request<OnboardingState>("/onboarding/complete", { method: "POST" }),
   },
-  // Dashboard layout (backend app/api/v1/preferences.py) -- the signed-in
-  // user's own navigation order/visibility and Overview widget layout.
-  // Stored separately from capability activation above.
-  preferences: {
-    navigation: () => request<NavigationPreferences>("/preferences/navigation"),
-    saveNavigation: (data: NavigationPreferencesUpdate) =>
-      request<NavigationPreferences>("/preferences/navigation", { method: "PUT", body: JSON.stringify(data) }),
-    resetNavigation: () => request<NavigationPreferences>("/preferences/navigation", { method: "DELETE" }),
-    overviewWidgets: () => request<OverviewLayout>("/preferences/overview-widgets"),
-    saveOverviewWidgets: (data: OverviewLayoutUpdate) =>
-      request<OverviewLayout>("/preferences/overview-widgets", { method: "PUT", body: JSON.stringify(data) }),
-    resetOverviewWidgets: () => request<OverviewLayout>("/preferences/overview-widgets", { method: "DELETE" }),
-    analyticsWidgets: () => request<AnalyticsLayout>("/preferences/analytics-widgets"),
-    saveAnalyticsWidgets: (data: { entries: AnalyticsEntryInput[]; expected_revision: number }) =>
-      request<AnalyticsLayout>("/preferences/analytics-widgets", { method: "PUT", body: JSON.stringify(data) }),
-    resetAnalyticsWidgets: () => request<AnalyticsLayout>("/preferences/analytics-widgets", { method: "DELETE" }),
-  },
   // Settings > Your account > Notifications & escalations.
   notificationSettings: {
     get: () => request<NotificationSettings>("/notification-settings"),
@@ -361,29 +334,6 @@ export const api = {
     markRead: (id: string) => request<NotificationOut>(`/notifications/${id}/read`, { method: "POST" }),
   },
   analytics: {
-    summary: (params?: { days?: number; startDate?: string; endDate?: string; includeTestCalls?: boolean }) =>
-      request<AnalyticsSummary>(
-        `/analytics/summary${buildQuery({
-          days: params?.startDate || params?.endDate ? undefined : (params?.days ?? 30),
-          start_date: params?.startDate,
-          end_date: params?.endDate,
-          include_test_calls: params?.includeTestCalls ?? false,
-        })}`
-      ),
-    timeseries: (params: {
-      metric: AnalyticsTimeseriesMetric;
-      startDate?: string;
-      endDate?: string;
-      includeTestCalls?: boolean;
-    }) =>
-      request<AnalyticsTimeseries>(
-        `/analytics/timeseries${buildQuery({
-          metric: params.metric,
-          start_date: params.startDate,
-          end_date: params.endDate,
-          include_test_calls: params.includeTestCalls ?? false,
-        })}`
-      ),
     recovery: (params?: { days?: number; startDate?: string; endDate?: string }) =>
       request<RecoveryAnalytics>(
         `/analytics/recovery${buildQuery({
@@ -397,15 +347,6 @@ export const api = {
         `/analytics/overview${buildQuery({
           start_date: params.startDate,
           end_date: params.endDate,
-          include_test_calls: params.includeTestCalls ?? false,
-        })}`
-      ),
-    dashboard: (params: { startDate?: string; endDate?: string; propertyId?: string; includeTestCalls?: boolean }) =>
-      request<AnalyticsDashboard>(
-        `/analytics/dashboard${buildQuery({
-          start_date: params.startDate,
-          end_date: params.endDate,
-          property_id: params.propertyId,
           include_test_calls: params.includeTestCalls ?? false,
         })}`
       ),

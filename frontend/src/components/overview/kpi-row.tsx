@@ -21,7 +21,7 @@ type Tile = {
   value: string;
   note: string;
   unavailable?: boolean;
-  href: string;
+  href?: string;
   icon: LucideIcon;
   tone: "brick" | "green";
 };
@@ -62,11 +62,11 @@ function buildTiles(data: OverviewData): Tile[] {
   const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
   return [
-    { id: "revenue", label: "Revenue", value: formatINRCompact(p.revenue), unavailable: p.revenue === null, note: pricedNote(p.completeness, NO_STAYS), href: "/dashboard/analytics", icon: Wallet, tone: "brick" },
-    { id: "booked_value", label: "Booked value", value: formatINRCompact(p.booked_value), unavailable: p.booked_value === null, note: bookedNote(p.booked_completeness), href: "/dashboard/calendar", icon: HandCoins, tone: "brick" },
-    { id: "upcoming_revenue", label: "Upcoming revenue", value: formatINRCompact(p.upcoming_revenue), unavailable: p.upcoming_revenue === null, note: upcomingNote(p.upcoming_completeness), href: "/dashboard/calendar", icon: CalendarDays, tone: "brick" },
-    { id: "occupancy", label: "Occupancy", value: formatPercent(p.occupancy), unavailable: p.occupancy === null, note: occupancyNote, href: "/dashboard/analytics", icon: ChartPie, tone: "brick" },
-    { id: "adr", label: "ADR", value: formatINR(p.adr), unavailable: p.adr === null, note: p.revpar !== null ? `RevPAR ${formatINR(p.revpar)}` : "Per night", href: "/dashboard/analytics", icon: TrendingUp, tone: "brick" },
+    { id: "revenue", label: "Revenue", value: formatINRCompact(p.revenue), unavailable: p.revenue === null, note: pricedNote(p.completeness, NO_STAYS), icon: Wallet, tone: "brick" },
+    { id: "booked_value", label: "Booked value", value: formatINRCompact(p.booked_value), unavailable: p.booked_value === null, note: bookedNote(p.booked_completeness), href: "/dashboard/properties?tab=calendar", icon: HandCoins, tone: "brick" },
+    { id: "upcoming_revenue", label: "Upcoming revenue", value: formatINRCompact(p.upcoming_revenue), unavailable: p.upcoming_revenue === null, note: upcomingNote(p.upcoming_completeness), href: "/dashboard/properties?tab=calendar", icon: CalendarDays, tone: "brick" },
+    { id: "occupancy", label: "Occupancy", value: formatPercent(p.occupancy), unavailable: p.occupancy === null, note: occupancyNote, icon: ChartPie, tone: "brick" },
+    { id: "adr", label: "ADR", value: formatINR(p.adr), unavailable: p.adr === null, note: p.revpar !== null ? `RevPAR ${formatINR(p.revpar)}` : "Per night", icon: TrendingUp, tone: "brick" },
     { id: "leads", label: "Leads", value: data.leads ? String(data.leads.total) : "—", note: data.leads ? `${data.leads.open} open · ${data.leads.hot} hot` : "", href: "/dashboard/leads?tab=leads", icon: Users, tone: "brick" },
     { id: "open_actions", label: "Open actions", value: data.actions ? String(data.actions.open) : "—", note: data.actions ? `${data.actions.escalations} ${plural(data.actions.escalations, "escalation", "escalations")}` : "", href: "/dashboard/tickets", icon: CircleAlert, tone: "brick" },
     { id: "resolution_rate", label: "Resolution rate", value: formatPercent(data.resolution?.value ?? null), unavailable: !data.resolution || data.resolution.value === null, note: !data.resolution || data.resolution.total === 0 ? "No conversations" : `${data.resolution.resolved} of ${data.resolution.total} conversations`, href: "/dashboard/calls", icon: CircleCheck, tone: "green" },
@@ -107,7 +107,7 @@ export function KpiRow({ data }: { data: OverviewData }) {
         const Icon = tile.icon;
         const green = tile.tone === "green";
         return (
-          <InfoCard key={tile.id} info={data.info?.[tile.id]} href={tile.href} label={`${tile.label}: ${tile.value}. Open details`} className="p-4">
+          <InfoCard key={tile.id} info={data.info?.[tile.id]} href={tile.href} label={`${tile.label}: ${tile.value}${tile.href ? ". Open details" : ""}`} className="p-4">
             {(infoButton) => (
               <div className="flex flex-col gap-2.5">
                 <div className="flex items-center justify-between gap-2">

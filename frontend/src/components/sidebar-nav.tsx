@@ -9,7 +9,6 @@ import {
   Home,
   Building2,
   BrainCircuit,
-  ChartColumn,
   Phone,
   Users,
   UserRound,
@@ -41,7 +40,6 @@ import { hrefsForInterests } from "@/lib/use-cases";
 // both pages) -- so it has no separate sidebar entry either.
 const links: { href: string; label: string; icon: LucideIcon }[] = [
   { href: "/dashboard", label: "Overview", icon: Home },
-  { href: "/dashboard/analytics", label: "Analytics", icon: ChartColumn },
   { href: "/dashboard/properties", label: "Properties", icon: Building2 },
   { href: "/dashboard/agent", label: "Configure", icon: BrainCircuit },
   { href: "/dashboard/calls", label: "Calls", icon: Phone },

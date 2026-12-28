@@ -63,7 +63,7 @@ export const USE_CASES: UseCase[] = [
     label: "Portfolio analytics",
     description: "Reporting and insights across your whole portfolio.",
     icon: ChartColumn,
-    navHref: "/dashboard/analytics",
+    navHref: "/dashboard",
   },
 ];
 

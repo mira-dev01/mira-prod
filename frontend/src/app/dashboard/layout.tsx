@@ -6,7 +6,6 @@ import { useAuth } from "@/lib/auth-context";
 import { OnboardingProvider, useOnboarding } from "@/lib/onboarding-context";
 import { CapabilitiesProvider } from "@/lib/capabilities-context";
 import { BookingActivityProvider } from "@/lib/booking-activity-context";
-import { NavigationProvider } from "@/lib/navigation-context";
 import { SidebarNav } from "@/components/sidebar-nav";
 import { DateRangeProvider } from "@/components/date-range-context";
 import { AccountProblemScreen } from "@/components/account-problem";
@@ -70,7 +69,6 @@ function OnboardingGate({ children }: { children: React.ReactNode }) {
   return (
     <CapabilitiesProvider>
     <BookingActivityProvider>
-    <NavigationProvider>
     <DateRangeProvider>
       {/* fixed inset-0 (not h-screen + flex-1) -- this div is a flex item of
           body (app/layout.tsx's `body` is `flex flex-col min-h-full`, not a
@@ -95,7 +93,6 @@ function OnboardingGate({ children }: { children: React.ReactNode }) {
       <DashboardTour />
       <TestAgentPin />
     </DateRangeProvider>
-    </NavigationProvider>
     </BookingActivityProvider>
     </CapabilitiesProvider>
   );

@@ -591,36 +591,6 @@ export type PriceBreakdown = {
   per_night_avg: number;
 };
 
-export type AnalyticsSummary = {
-  window_days: number;
-  start_date: string | null;
-  end_date: string | null;
-  total_calls: number;
-  completed_calls: number;
-  escalated_calls: number;
-  open_notifications: number;
-  pipeline_value: number;
-  open_leads: number;
-  answer_rate: number | null;
-};
-
-export type AnalyticsTimeseriesMetric =
-  | "total_calls"
-  | "completed_calls"
-  | "escalated_calls"
-  | "pipeline_value"
-  | "open_leads";
-
-export type AnalyticsTimeseriesPoint = {
-  date: string;
-  value: number;
-};
-
-export type AnalyticsTimeseries = {
-  metric: AnalyticsTimeseriesMetric;
-  points: AnalyticsTimeseriesPoint[];
-};
-
 export type RecoveryFunnelStage = {
   stage: "busy_calls" | "recovered" | "converted";
   label: string;
@@ -963,80 +933,12 @@ export type Completeness = {
   is_complete: boolean;
 };
 
-export type SampledMetric = {
-  value: number | null;
-  sample_size: number;
-  sufficient: boolean;
-  min_sample_size: number;
-};
-
-export type PortfolioMetricKey = "occupancy" | "revenue" | "adr" | "revpar";
-
-export type PortfolioPerformance = {
-  occupancy: number | null;
-  revenue: number | null;
-  adr: number | null;
-  revpar: number | null;
-  upcoming_revenue: number | null;
-  booked_nights: number;
-  available_nights: number;
-  blocked_nights: number;
-  currency: string;
-  completeness: Completeness;
-  upcoming_completeness: Completeness;
-  comparison: {
-    start_date: string;
-    end_date: string;
-    change: Record<PortfolioMetricKey, number | null>;
-  } & Record<PortfolioMetricKey, number | null> | null;
-};
-
 export type FunnelStage = {
   key: string;
   label: string;
   value: number;
   unit: "conversations" | "guests";
   rate_from_previous: number | null;
-};
-
-export type MiraImpact = {
-  attributed_bookings: number;
-  attributed_revenue: number | null;
-  attributed_completeness: Completeness;
-  awaiting_confirmation: number;
-  after_hours_opportunities: { configured: boolean; value: number | null; share: number | null };
-  revenue_recovered: number | null;
-  recovery: { busy_calls: number; recovered: number; converted: number };
-  resolved_by_mira: number;
-  resolved_by_mira_rate: number | null;
-  host_escalations: number;
-  conversations: number;
-};
-
-export type GuestIntentCategory = { key: string; label: string; count: number; share: number | null };
-
-export type PricingAnalytics = {
-  avg_initial_quote_per_night: SampledMetric;
-  avg_negotiated_price_per_night: SampledMetric;
-  avg_final_price_per_night: SampledMetric;
-  negotiations: number;
-  negotiation_conversion: SampledMetric;
-  avg_discount: SampledMetric;
-  price_objections: number;
-  price_objection_rate: SampledMetric;
-  currency: string;
-};
-
-export type AnalyticsDashboard = {
-  start_date: string;
-  end_date: string;
-  property_ids: string[];
-  portfolio: PortfolioPerformance;
-  funnel: { stages: FunnelStage[] };
-  impact: MiraImpact;
-  guest_intent: { conversations_with_data: number; categories: GuestIntentCategory[] };
-  pricing: PricingAnalytics;
-  needs_confirmation: { total: number; price_missing: number; attribution_pending: number };
 };
 
 // GET /analytics/overview -- see analytics_service.overview for which
@@ -1180,60 +1082,6 @@ export type OnboardingProgressUpdate = {
   selected_capabilities?: string[];
 };
 
-// ── Dashboard layout preferences (backend app/schemas/ui_preferences.py) ──
-// Layout only: hiding something here never disables a capability.
-export type NavPlacement = "pinned_top" | "movable" | "pinned_bottom";
-
-export type NavItem = {
-  id: string;
-  label: string;
-  href: string;
-  placement: NavPlacement;
-  hideable: boolean;
-  available: boolean;
-  hidden: boolean;
-  capabilities: string[];
-  unavailable_reason: string | null;
-};
-
-export type NavigationPreferences = {
-  items: NavItem[];
-  revision: number;
-  is_default: boolean;
-  updated_at: string | null;
-};
-
-export type NavigationPreferencesUpdate = { order: string[]; hidden: string[]; expected_revision: number };
-
-export type WidgetSize = "half" | "full";
-
-export type OverviewWidget = {
-  id: string;
-  name: string;
-  description: string;
-  capabilities: string[];
-  sizes: WidgetSize[];
-  size: WidgetSize;
-  hidden: boolean;
-  hideable: boolean;
-  default_visible: boolean;
-  available: boolean;
-  section: "summary" | "live" | "details";
-  unavailable_reason: string | null;
-};
-
-export type OverviewLayout = {
-  widgets: OverviewWidget[];
-  revision: number;
-  is_default: boolean;
-  updated_at: string | null;
-};
-
-export type OverviewLayoutUpdate = {
-  widgets: { id: string; size: WidgetSize; hidden: boolean }[];
-  expected_revision: number;
-};
-
 // ── Notifications & escalations (backend app/schemas/notification_preferences.py) ──
 // The dashboard's four lead tiers. "hot" also covers the internal very_hot
 // level; "not_qualified" is a lead with no temperature yet.
@@ -1264,41 +1112,6 @@ export type NotificationSettings = {
 export type NotificationPreferencesUpdate = Partial<NotificationPreferences>;
 
 export type TransferNumberGroup = { phone: string; property_ids: string[] };
-
-// ── Analytics layout (backend app/schemas/ui_preferences.py) ──
-export type AnalyticsSize = "sm" | "md" | "half" | "full";
-
-export type AnalyticsEntry = {
-  type: "metric" | "heading";
-  id: string;
-  title: string | null;
-  subtitle: string | null;
-  label: string | null;
-  description: string | null;
-  formula: string | null;
-  kind: "tile" | "panel" | null;
-  sizes: AnalyticsSize[];
-  size: AnalyticsSize | null;
-  hidden: boolean;
-  available: boolean;
-  unavailable_reason: string | null;
-};
-
-export type AnalyticsLayout = {
-  entries: AnalyticsEntry[];
-  revision: number;
-  is_default: boolean;
-  updated_at: string | null;
-};
-
-export type AnalyticsEntryInput = {
-  type: "metric" | "heading";
-  id: string;
-  size?: AnalyticsSize | null;
-  hidden?: boolean;
-  title?: string | null;
-  subtitle?: string | null;
-};
 
 /** GET /agent-config/test-status: has the host changed their agent since their last browser test call? */
 export type AgentTestStatus = {

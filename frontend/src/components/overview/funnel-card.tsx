@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, Filter } from "lucide-react";
+import { Filter } from "lucide-react";
 import { InfoCard } from "@/components/overview/info-card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatPercent } from "@/lib/format";
@@ -40,9 +40,7 @@ export function FunnelCard({
           <div className="flex items-center justify-between gap-2">
             <h2 className="flex items-center gap-2 font-heading text-[15px] leading-5 font-semibold text-heading">
               <Filter className="size-4 text-primary" aria-hidden />
-              <Link href="/dashboard/analytics" className="hover:underline">
-                Booking funnel
-              </Link>
+              Booking funnel
               {infoButton}
             </h2>
           </div>
@@ -89,9 +87,7 @@ export function FunnelCard({
             </ol>
             </div>
           )}
-          <Link href="/dashboard/analytics" className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-            Percentages are step to step <ArrowRight className="size-3" />
-          </Link>
+          <p className="text-xs text-muted-foreground">Percentages are step to step</p>
         </>
       )}
     </InfoCard>

@@ -9,7 +9,6 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { FeaturesSection } from "@/components/settings/features-section";
-import { DashboardSection } from "@/components/settings/dashboard-section";
 import { Cell, CellLead, CellTitle, Hint, Sheet } from "@/components/ui/sheet";
 import { CapabilityNotice } from "@/components/capability-notice";
 import { HostCallHoursCard } from "@/components/settings/host-call-hours-card";
@@ -18,7 +17,7 @@ import { TransferNumbersCard } from "@/components/settings/transfer-numbers-card
 import { API_BASE_URL, ApiError, api, getToken } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 
-const VALID_TABS = ["your account", "features", "dashboard", "api", "team"] as const;
+const VALID_TABS = ["your account", "features", "api", "team"] as const;
 type SettingsTab = (typeof VALID_TABS)[number];
 
 function ComingSoonTab({ icon: Icon, label }: { icon: React.ComponentType<{ className?: string }>; label: string }) {
@@ -123,7 +122,6 @@ function SettingsPageContent() {
         <TabsList>
           <TabsTrigger value="your account">Your account</TabsTrigger>
           <TabsTrigger value="features">Features &amp; modules</TabsTrigger>
-          <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
           <TabsTrigger value="api">API</TabsTrigger>
           <TabsTrigger value="team">Team</TabsTrigger>
         </TabsList>
@@ -188,10 +186,6 @@ function SettingsPageContent() {
 
         <TabsContent value="features" className="pt-6">
           <FeaturesSection />
-        </TabsContent>
-
-        <TabsContent value="dashboard" className="pt-6">
-          <DashboardSection />
         </TabsContent>
 
         <TabsContent value="api" className="pt-6">
