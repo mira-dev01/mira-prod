@@ -428,7 +428,7 @@ export function BookingReconciliationBody({
         ) : (
           <FieldRow label="Blocked dates">
             <p className="text-sm text-muted-foreground">
-              These dates are blocked with no guest stay, so they aren&apos;t counted as a booking in Analytics.
+              These dates are blocked with no guest stay, so they aren&apos;t counted as a booking.
             </p>
             <button
               type="button"

@@ -30,6 +30,9 @@ npm run lint
 origins are the Vercel URLs, so the real signed-in dashboard can only be used on a deployed Vercel URL
 (see "Deployment" in [`../docs/architecture.md`](../docs/architecture.md)).
 
+If a CSS change doesn't show up in `npm run dev` even after a restart, delete the gitignored build
+cache (`rm -rf .next`) and start again — the dev server can keep serving an old compiled stylesheet.
+
 ## Design system
 
 Read [`../PRODUCT.md`](../PRODUCT.md) (who this is for) and [`../DESIGN.md`](../DESIGN.md) (tokens,

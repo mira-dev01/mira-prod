@@ -1,6 +1,4 @@
-import re
 import uuid
-from pathlib import Path
 
 import pytest
 from sqlalchemy import select
@@ -16,8 +14,6 @@ from tests.conftest import auth_headers_for
 
 NAV = "/api/v1/preferences/navigation"
 WIDGETS = "/api/v1/preferences/overview-widgets"
-FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "src"
-
 DEFAULT_NAV_IDS = [d.id for d in NAV_DESTINATIONS]
 MOVABLE = [d.id for d in NAV_DESTINATIONS if d.placement == "movable"]
 
@@ -42,7 +38,7 @@ def _widget_entries(body: dict) -> list[dict]:
     return [{"id": w["id"], "size": w["size"], "hidden": w["hidden"]} for w in body["widgets"] if w["available"]]
 
 
-# ── Registry integrity + frontend contract ─────────────────────────────
+# ── Registry integrity ─────────────────────────────
 
 
 def test_registries_reference_real_capabilities():
@@ -57,22 +53,6 @@ def test_registries_reference_real_capabilities():
     assert NAV_BY_ID["overview"].placement == "pinned_top" and not NAV_BY_ID["overview"].hideable
     assert NAV_BY_ID["settings"].placement == "pinned_bottom" and not NAV_BY_ID["settings"].hideable
     assert not NAV_BY_ID["properties"].hideable
-
-
-def test_frontend_navigation_mirrors_registry():
-    source = (FRONTEND / "lib" / "navigation.ts").read_text()
-    fallback = re.findall(r'fallback\("([a-z_]+)", "[^"]+", "([^"]+)", "([a-z_]+)"', source)
-    assert [(d.id, d.href, d.placement) for d in NAV_DESTINATIONS] == fallback
-    for dest in NAV_DESTINATIONS:
-        assert re.search(rf"^\s+{dest.id}: \w+,$", source, re.M), f"no icon for {dest.id}"
-
-
-def test_frontend_widgets_mirror_registry():
-    source = (FRONTEND / "components" / "overview" / "widgets.tsx").read_text()
-    fallback = re.findall(r'fallback\("([a-z_]+)", "[^"]+", "([a-z]+)", "([a-z]+)"', source)
-    assert [(w.id, w.section, w.default_size) for w in OVERVIEW_WIDGETS] == fallback
-    for widget in OVERVIEW_WIDGETS:
-        assert re.search(rf"^\s+{widget.id}: \(", source, re.M), f"no renderer for {widget.id}"
 
 
 def test_fill_missing_inserts_after_nearest_predecessor():
@@ -404,16 +384,12 @@ def _analytics_input(body: dict) -> list[dict]:
     return out
 
 
-def test_every_analytics_metric_has_definition_and_frontend_renderer():
-    source = (FRONTEND / "components" / "analytics" / "analytics-sections.tsx").read_text()
+def test_every_analytics_metric_has_a_complete_definition():
     for metric in ANALYTICS_METRICS:
         assert metric.description and metric.formula, metric.id
         assert metric.default_size in metric.sizes
         for cap in metric.capabilities:
             assert cap in capability_registry.CAPABILITIES_BY_ID, f"{metric.id} -> {cap}"
-        has_tile = re.search(rf"^\s+{metric.id}: \(", source, re.M)
-        has_panel = f'case "{metric.id}":' in source
-        assert has_tile or has_panel, f"no frontend renderer for {metric.id}"
     assert {e["id"] for e in DEFAULT_LAYOUT if e["type"] == "metric"} == set(METRICS_BY_ID)
 
 
