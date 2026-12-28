@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.models.host_capability import HostCapability
 from app.models.user import User
 from app.models.user_ui_preference import UserUiPreference
-from app.services import capability_registry, capability_service, ui_preferences_service
+from app.services import capability_registry, ui_preferences_service
 from app.services.navigation_registry import NAV_BY_ID, NAV_DESTINATIONS, NavDestination
 from app.services.overview_widget_registry import OVERVIEW_WIDGETS, WIDGETS_BY_ID, OverviewWidget
 from app.services.ui_preferences_service import fill_missing
@@ -384,15 +384,6 @@ async def test_save_failure_returns_clear_error(client, auth_headers, monkeypatc
     resp = await client.put(NAV, json={"order": MOVABLE, "hidden": [], "expected_revision": 0}, headers=auth_headers)
     assert resp.status_code == 503
     assert "Nothing was changed" in resp.json()["detail"]
-
-
-async def test_usable_capabilities_exclude_unavailable_integrations(db_session, test_user, monkeypatch):
-    from app.config import settings
-
-    monkeypatch.setattr(settings, "bright_data_api_key", None)
-    usable = await capability_service.usable_capability_ids(db_session, test_user)
-    assert "airbnb_import" not in usable
-    assert "guest_support_agent" in usable
 
 
 # ── Analytics layout ────────────────────────────────────────────────────

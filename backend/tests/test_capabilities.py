@@ -137,25 +137,25 @@ async def test_core_capability_cannot_be_disabled(client, auth_headers):
 
 async def test_disable_and_reenable_preference_persists(client, auth_headers, db_session, test_user):
     resp = await client.patch(
-        "/api/v1/capabilities/guest_messaging", json={"enabled": False}, headers=auth_headers
+        "/api/v1/capabilities/calendar_sync", json={"enabled": False}, headers=auth_headers
     )
     assert resp.status_code == 200
     caps = _by_id(resp.json())
-    assert caps["guest_messaging"]["enabled"] is False
-    assert caps["guest_messaging"]["state"] == "disabled"
+    assert caps["calendar_sync"]["enabled"] is False
+    assert caps["calendar_sync"]["state"] == "disabled"
 
     row = await db_session.scalar(
         select(HostCapability).where(
-            HostCapability.user_id == test_user.id, HostCapability.capability_id == "guest_messaging"
+            HostCapability.user_id == test_user.id, HostCapability.capability_id == "calendar_sync"
         )
     )
     assert row is not None and row.enabled is False and row.disabled_at is not None
 
     caps = _by_id((await client.get("/api/v1/capabilities", headers=auth_headers)).json())
-    assert caps["guest_messaging"]["enabled"] is False
+    assert caps["calendar_sync"]["enabled"] is False
 
-    resp = await client.patch("/api/v1/capabilities/guest_messaging", json={"enabled": True}, headers=auth_headers)
-    assert _by_id(resp.json())["guest_messaging"]["enabled"] is True
+    resp = await client.patch("/api/v1/capabilities/calendar_sync", json={"enabled": True}, headers=auth_headers)
+    assert _by_id(resp.json())["calendar_sync"]["enabled"] is True
 
 
 async def test_negotiation_is_bound_to_existing_user_field(client, auth_headers, db_session, test_user):
@@ -279,10 +279,11 @@ async def test_setup_state_and_config_validation(client, auth_headers):
 
 async def test_capability_state_is_host_isolated(client, auth_headers, db_session, test_user):
     other = await _make_user(db_session)
-    await client.patch("/api/v1/capabilities/guest_messaging", json={"enabled": False}, headers=auth_headers)
+    resp = await client.patch("/api/v1/capabilities/calendar_sync", json={"enabled": False}, headers=auth_headers)
+    assert resp.status_code == 200
 
     other_caps = _by_id((await client.get("/api/v1/capabilities", headers=auth_headers_for(other))).json())
-    assert other_caps["guest_messaging"]["enabled"] is True
+    assert other_caps["calendar_sync"]["enabled"] is True
 
     rows = (await db_session.scalars(select(HostCapability).where(HostCapability.user_id == other.id))).all()
     assert rows == []
@@ -297,9 +298,18 @@ async def test_is_capability_enabled_fails_open(monkeypatch):
             raise RuntimeError("db down")
 
     monkeypatch.setattr(capability_service, "AsyncSessionLocal", _Boom())
-    assert await capability_service.is_capability_enabled(uuid.uuid4(), "guest_messaging") is True
+    assert await capability_service.is_capability_enabled(uuid.uuid4(), "calendar_sync") is True
 
 
 @pytest.mark.parametrize("cap_id", ["guest_support_agent", "unknown_cap"])
 async def test_is_capability_enabled_core_and_unknown_always_true(cap_id):
     assert await capability_service.is_capability_enabled(uuid.uuid4(), cap_id) is True
+
+
+async def test_usable_capabilities_exclude_unavailable_integrations(db_session, test_user, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "bright_data_api_key", None)
+    usable = await capability_service.usable_capability_ids(db_session, test_user)
+    assert "airbnb_import" not in usable
+    assert "guest_support_agent" in usable
