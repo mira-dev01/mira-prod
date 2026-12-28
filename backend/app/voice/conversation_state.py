@@ -218,6 +218,8 @@ class ConversationState:
     # the call, same as GOLDEN_RULES' own "say the escalation phrase only
     # once per call" rule.
     escalated: bool = False
+    # A ticket could not be raised and the guest has not been told yet (escalation_phrase_guard says it).
+    escalation_failed: bool = False
 
     # Owned end-to-end by Phase 5 (closing lifecycle) -- declared here so
     # this dataclass ships its complete shape once. "farewell_pending" is

@@ -1645,7 +1645,7 @@ async def _run_pipeline_inner(
     # Code-level backstop for the "let me loop in the host" ban in
     # GOLDEN_RULES -- prompting alone has failed on this exact wording
     # repeatedly across real calls. See app/voice/escalation_phrase_guard.py.
-    escalation_guard = EscalationPhraseGuardProcessor()
+    escalation_guard = EscalationPhraseGuardProcessor(conversation_state)
     # Drops a spurious LLM re-invocation when pipecat's own deferred
     # context-push (bundling function-call results that arrive while the
     # bot is speaking) fires with nothing new since the last completion --

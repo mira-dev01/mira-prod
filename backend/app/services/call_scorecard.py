@@ -7,6 +7,7 @@ Pure except `load_outcome`; stored as one `call_scorecard` row in call_quality_e
 telemetry rule: no migration, and host-facing analytics ignore it).
 
 A call is FLAGGED when any of these holds (thresholds below, from docs/tasks/call-fluency-fixes.md Task 15):
+  * escalation_failed   -- an escalation ticket could not be raised (high priority);
   * repeated_question   -- Mira asked the same question again and again (>= 2 repeats);
   * inaudible_turns     -- two or more guest turns became "[inaudible]";
   * tool_error          -- any tool failed;
@@ -44,6 +45,7 @@ _SENTENCE_END = re.compile(r"(?<=[.?!।])\s+")
 _NON_WORD = re.compile(r"[^\w\s]", re.UNICODE)
 
 REASON_LABELS = {
+    "escalation_failed": "HIGH: an escalation ticket could not be raised",
     "repeated_question": "Mira repeated the same question",
     "inaudible_turns": "Several guest turns were unclear audio",
     "tool_error": "A tool failed",
@@ -152,6 +154,9 @@ def build_scorecard(
     after_bot = summary.get("seconds_from_last_bot_start_to_end")
 
     flags: list[dict] = []
+    failed = (outcome or {}).get("escalation_failed")
+    if failed:
+        flags.append({"code": "escalation_failed", "detail": failed})
     if repeats >= REPEATED_QUESTION_MIN_REPEATS:
         flags.append({"code": "repeated_question", "detail": f"asked {repeats + 1} times: {repeated_example}"})
     if inaudible >= INAUDIBLE_TURNS_MIN:
@@ -182,6 +187,7 @@ def build_scorecard(
 async def load_outcome(db: AsyncSession, call_session_id: uuid.UUID) -> dict:
     """What the call led to: a lead, a booking, an escalation. Fails soft: an unknown part is simply absent."""
     from app.models.booking import Booking
+    from app.models.call_quality_event import ESCALATION_FAILURE_RULE, CallQualityEvent
     from app.models.call_session import CallSession
     from app.services import lead_service
 
@@ -196,6 +202,14 @@ async def load_outcome(db: AsyncSession, call_session_id: uuid.UUID) -> dict:
         )
     ) is not None
     outcome["escalation"] = await lead_service.was_escalated_during_call(db, call_session_id)
+    failures = await db.scalars(
+        select(CallQualityEvent.metadata_json).where(
+            CallQualityEvent.call_session_id == call_session_id, CallQualityEvent.rule == ESCALATION_FAILURE_RULE
+        )
+    )
+    failed = [f"{f.get('failed_service')}: {f.get('error')}" for f in failures]
+    if failed:
+        outcome["escalation_failed"] = "; ".join(failed)
     return outcome
 
 

@@ -43,6 +43,7 @@ from app.database import AsyncSessionLocal
 from app.services import (
     account_profiles,
     calendar_service,
+    escalation_failure,
     notification_preferences_service,
     guest_booking_service,
     kb_gap_service,
@@ -62,6 +63,7 @@ from app.services.property.pitch_formatter import RecommendationResult
 from app.services.property.retrieval import orchestrator as property_retrieval_orchestrator
 from app.utils.dates import today_ist
 from app.voice.handoff_signal import request_handoff
+from app.voice.tool_contract import ToolOutcome
 
 # Same routable-state constant as webhooks/exotel.py's _ACTIVE_CALL_STATUSES
 # -- a handoff can only be claimed against a call that's still actually in
@@ -1086,6 +1088,16 @@ async def handle_send_shortlist(
     )
 
 
+async def _open_ticket_with_retries(db: AsyncSession, **ticket):
+    """open_ticket never raises, so None is the failure. Retried quickly: the guest is still on the line."""
+    for delay in (0, *escalation_failure._RETRY_DELAYS):
+        await asyncio.sleep(min(delay, 0.5))
+        saved = await ticket_service.open_ticket(db, **ticket)
+        if saved is not None:
+            return saved
+    return None
+
+
 async def handle_escalate_to_host(
     db: AsyncSession,
     args: EscalateToHostArgs,
@@ -1093,7 +1105,7 @@ async def handle_escalate_to_host(
     host_user_id: uuid.UUID,
     guest_profile_id: uuid.UUID | None = None,
     built_summary: str | None = None,
-) -> str:
+) -> "str | ToolOutcome":
     """built_summary is the server's own summary, used when the model sent
     none. It never replaces a summary already on the lead.
 
@@ -1121,6 +1133,23 @@ async def handle_escalate_to_host(
     if args.guest_phone:
         message += f" | Guest: {args.guest_phone}"
 
+    # Read before anything is written: if the database fails, the fallback still knows how to reach the host.
+    host_user = await db.get(User, host_user_id)
+    failure = escalation_failure.Failure(
+        host_user_id=host_user_id,
+        call_session_id=call_session_id,
+        property_name=property_name,
+        reason=args.reason,
+        urgency=args.urgency,
+        service="ticket",
+        error="",
+        guest_phone=args.guest_phone,
+        call_summary=call_summary,
+        host_phone=notification_preferences_service.host_transfer_phone(host_user, property_) if host_user else None,
+        host_email=(host_user.notification_email or host_user.email) if host_user else None,
+    )
+    property_uuid = property_.id if property_ is not None else None
+
     # Don't rely on the LLM separately remembering to call update_lead too --
     # capture whatever this escalation already has (phone, summary) on the
     # lead record directly, so an escalated call is never left with an empty
@@ -1128,55 +1157,69 @@ async def handle_escalate_to_host(
     # before the notification below (not after) so a property-less
     # escalation can pass this lead's id through -- see the lead_id comment
     # on the create_notification call.
-    lead = await lead_service.upsert_lead(
-        db,
-        host_user_id,
-        call_session_id,
-        guest_profile_id=guest_profile_id,
-        phone=args.guest_phone,
-        conversation_summary=args.call_summary,
-        properties_discussed=[property_name] if property_name else [],
-        escalated=True,
-    )
-    if built_summary and not lead.conversation_summary:
-        lead.conversation_summary = built_summary
-        await db.commit()
+    lead = notification = lead_temperature = None
+    try:
+        lead = await lead_service.upsert_lead(
+            db,
+            host_user_id,
+            call_session_id,
+            guest_profile_id=guest_profile_id,
+            phone=args.guest_phone,
+            conversation_summary=args.call_summary,
+            properties_discussed=[property_name] if property_name else [],
+            escalated=True,
+        )
+        if built_summary and not lead.conversation_summary:
+            lead.conversation_summary = built_summary
+            await db.commit()
+        lead_temperature = lead.lead_temperature
 
-    notification = await notification_service.create_notification(
-        db,
-        channel="escalation",
-        property_id=property_.id if property_ is not None else None,
-        # A property-less escalation (Lead Agent line, no property chosen
-        # yet) would otherwise be permanently invisible on the dashboard --
-        # list_notifications' property_id.in_(...) filter can never match a
-        # NULL property_id. Same lead_id -> Lead.user_id fallback already
-        # relied on for busy-recovery's own property-less notifications (see
-        # that function's own comment); only needed when there's no
-        # property_id to match on, so property-scoped escalations keep their
-        # existing (simpler) matching path.
-        lead_id=lead.id if property_ is None else None,
-        call_session_id=call_session_id,
-        urgency=args.urgency,
-        message=message,
-    )
-    await ticket_service.open_ticket(
+        notification = await notification_service.create_notification(
+            db,
+            channel="escalation",
+            property_id=property_uuid,
+            # A property-less escalation (Lead Agent line, no property chosen
+            # yet) would otherwise be permanently invisible on the dashboard --
+            # list_notifications' property_id.in_(...) filter can never match a
+            # NULL property_id. Same lead_id -> Lead.user_id fallback already
+            # relied on for busy-recovery's own property-less notifications (see
+            # that function's own comment); only needed when there's no
+            # property_id to match on, so property-scoped escalations keep their
+            # existing (simpler) matching path.
+            lead_id=lead.id if property_uuid is None else None,
+            call_session_id=call_session_id,
+            urgency=args.urgency,
+            message=message,
+        )
+    except Exception as exc:  # the ticket is what matters: still try it
+        logger.exception("escalation lead/notification failed for call_session_id=%s", call_session_id)
+        failure.error = type(exc).__name__
+        await db.rollback()
+        lead = notification = None
+
+    notification_id = notification.id if notification is not None else None
+    ticket = await _open_ticket_with_retries(
         db,
         kind="escalation",
         summary=args.reason,
         detail=message,
         urgency=args.urgency,
         user_id=host_user_id,
-        property_id=property_.id if property_ is not None else None,
+        property_id=property_uuid,
         call_session_id=call_session_id,
-        notification_id=notification.id,
+        notification_id=notification_id,
         merge=True,
     )
+    if ticket is None:
+        failure.error = failure.error or "ticket was not saved after 3 tries"
+        escalation_failure.raise_failure(failure)
+        return ToolOutcome.business_error(escalation_failure.GUEST_REPLY)
 
     # In-app notification above covers hosts watching the dashboard live;
     # this email covers the far more common case of a host who isn't. Fired
     # detached (not awaited) so a slow/misconfigured SMTP server never adds
     # latency to this tool call's result -- the guest is still on the line.
-    host_user = await db.get(User, host_user_id)
+    host_user = await db.get(User, host_user_id)  # reloaded: a rollback above expires it
     if host_user is not None:
         # Deep-links to this specific call's transcript + AI summary rather
         # than the generic leads list -- a host clicking through from an
@@ -1193,7 +1236,7 @@ async def handle_escalate_to_host(
         # front-desk inbox, say) or the login email, unless the host turned
         # them off -- the in-app notification above always stays.
         prefs = notification_preferences_service.get(host_user)
-        lead_label = notification_preferences_service.lead_label(prefs, lead.lead_temperature)
+        lead_label = notification_preferences_service.lead_label(prefs, lead_temperature)
         if prefs.escalation_email:
             background.spawn(
                 _send_escalation_email(
@@ -1207,7 +1250,7 @@ async def handle_escalate_to_host(
                         call_summary=call_summary,
                         guest_phone=args.guest_phone,
                         call_session_id=call_session_id,
-                        lead_temperature=lead.lead_temperature,
+                        lead_temperature=lead_temperature,
                         lead_label=lead_label,
                     ),
                 )
@@ -1218,7 +1261,7 @@ async def handle_escalate_to_host(
         # .host_transfer_phone). Unset phone or unconfigured/disabled Twilio
         # no-op silently in _send_escalation_whatsapp, which is why the
         # guest-facing return string below never promises "on WhatsApp".
-        host_phone = notification_preferences_service.host_transfer_phone(host_user, property_)
+        host_phone = failure.host_phone
         if host_phone and settings.twilio_enabled:
             background.spawn(
                 _send_escalation_whatsapp(
@@ -1309,8 +1352,8 @@ async def handle_request_host_transfer(
         # the two choices is "live transfer", this tool serves that one and
         # the prompt decides which requests use it (it can't tell them
         # apart here).
-        await handle_escalate_to_host(db, escalate_args, call_session_id, host_user_id, guest_profile_id)
-        return _WHATSAPP_FOLLOW_UP_REPLY
+        result = await handle_escalate_to_host(db, escalate_args, call_session_id, host_user_id, guest_profile_id)
+        return result if isinstance(result, ToolOutcome) else _WHATSAPP_FOLLOW_UP_REPLY
 
     # The property in scope picks the transfer number when the host uses a
     # number per group of properties: the call's own property, else the
@@ -1332,8 +1375,8 @@ async def handle_request_host_transfer(
         # CallSession id) -- fall back to a plain escalation, so the guest
         # still reaches the host, just via notification instead of a live
         # connect.
-        await handle_escalate_to_host(db, escalate_args, call_session_id, host_user_id, guest_profile_id)
-        return _HOST_UNAVAILABLE_REPLY
+        result = await handle_escalate_to_host(db, escalate_args, call_session_id, host_user_id, guest_profile_id)
+        return result if isinstance(result, ToolOutcome) else _HOST_UNAVAILABLE_REPLY
 
     # The exact same atomic claim take_call.py's POST handler makes --
     # exotel_connect_routing trusts this DB state, not the caller's
@@ -1416,7 +1459,7 @@ async def _record_transfer_for_follow_up(
                 "If you missed the call, please follow up with them."
             ),
         )
-        await ticket_service.open_ticket(
+        saved = await _open_ticket_with_retries(
             db,
             kind="transfer",
             summary=f"Call back the guest who asked for you: {args.reason or 'no reason given'}",
@@ -1427,8 +1470,21 @@ async def _record_transfer_for_follow_up(
             call_session_id=call_session_id,
             notification_id=notification.id,
         )
-    except Exception:
+        if saved is None:
+            raise RuntimeError("ticket was not saved after 3 tries")
+    except Exception as exc:
         logger.exception("Recording transfer follow-up failed for call_session_id=%s", call_session_id)
+        escalation_failure.raise_failure(
+            escalation_failure.Failure(
+                host_user_id=host_user_id,
+                call_session_id=call_session_id,
+                property_name=None,
+                reason=args.reason or "Guest asked to be transferred to the host",
+                urgency="high",
+                service="ticket",
+                error=str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__,
+            )
+        )
 
 
 async def handle_lookup_booking(db: AsyncSession, args: LookupBookingArgs, host_user_id: uuid.UUID) -> str:

@@ -18,7 +18,7 @@ from app.schemas.tool import (
     SendPhotosArgs,
     SendWhatsappArgs,
 )
-from app.services import call_summary_service, ticket_service, tool_handlers
+from app.services import escalation_failure, call_summary_service, ticket_service, tool_handlers
 from tests.conftest import auth_headers_for
 
 
@@ -295,9 +295,13 @@ async def test_escalation_still_completes_when_its_ticket_cannot_be_saved(
         return await real(db, **{**kwargs, "user_id": uuid.uuid4()})  # a host that does not exist
 
     monkeypatch.setattr(ticket_service, "open_ticket", failing)
+    raised = []
+    monkeypatch.setattr(escalation_failure, "raise_failure", raised.append)
+    monkeypatch.setattr(escalation_failure, "_RETRY_DELAYS", (0, 0))
     args = EscalateToHostArgs(property_id=str(test_property.id), reason="Finalise booking", urgency="high")
     reply = await tool_handlers.handle_escalate_to_host(db_session, args, test_call_session.id, test_user.id)
-    assert "flagged this to the host" in reply  # the guest still gets their answer
+    assert reply.status == "business_error" and "trouble raising the ticket" in reply.text  # never "flagged"
+    assert len(raised) == 1  # and the fallback chain starts
     async with AsyncSessionLocal() as db:
         alerts = list((await db.scalars(select(Notification).where(Notification.call_session_id == test_call_session.id))).all())
     assert len(alerts) == 1  # and the host still gets the alert

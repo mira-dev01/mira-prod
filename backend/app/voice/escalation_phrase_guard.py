@@ -47,9 +47,13 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
+from app.services.escalation_failure import GUEST_REPLY
+
 SAFE_REPLACEMENT_TEXT = (
     "Okay, I've noted your details -- the host will follow up with you on WhatsApp shortly to confirm."
 )
+# Said instead when the ticket could not be raised (app/services/escalation_failure.py).
+FAILED_REPLACEMENT_TEXT = GUEST_REPLY
 
 
 class EscalationPhraseGuardProcessor(FrameProcessor):
@@ -57,8 +61,9 @@ class EscalationPhraseGuardProcessor(FrameProcessor):
     escalate_to_host fires with SAFE_REPLACEMENT_TEXT -- see module docstring
     for why detecting bad phrasings first was abandoned."""
 
-    def __init__(self):
+    def __init__(self, conversation_state=None):
         super().__init__()
+        self._state = conversation_state
         self._armed = False
         self._buffering = False
         self._buffer: list[str] = []
@@ -75,7 +80,9 @@ class EscalationPhraseGuardProcessor(FrameProcessor):
             await self.push_frame(frame, direction)
             return
 
-        if not self._armed:
+        # A failed ticket arms the guard by itself: the reply that reports the tool result must be the failure line.
+        failed = self._state is not None and self._state.escalation_failed
+        if not self._armed and not self._buffering and not (failed and isinstance(frame, LLMFullResponseStartFrame)):
             await self.push_frame(frame, direction)
             return
 
@@ -107,7 +114,9 @@ class EscalationPhraseGuardProcessor(FrameProcessor):
             )
             self._armed = False
             await self.push_frame(LLMFullResponseStartFrame())
-            await self.push_frame(LLMTextFrame(SAFE_REPLACEMENT_TEXT))
+            if failed:
+                self._state.escalation_failed = False
+            await self.push_frame(LLMTextFrame(FAILED_REPLACEMENT_TEXT if failed else SAFE_REPLACEMENT_TEXT))
             await self.push_frame(frame, direction)
             return
 

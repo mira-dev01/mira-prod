@@ -68,7 +68,7 @@ from app.schemas.tool import (
     ToolBusinessError,
     UpdateLeadArgs,
 )
-from app.services import agent_config_service, custom_fields, lead_service, tool_handlers
+from app.services import agent_config_service, custom_fields, escalation_failure, lead_service, tool_handlers
 from app.services.amenity_taxonomy import canonicalize_amenities, canonicalize_amenity
 from app.services.property.budget import (
     canonical_budget_band,
@@ -214,6 +214,28 @@ def build_voice_tools(
     state = conversation_state or ConversationState()
     # The model can fire two escalations at once; both would try to create the call's one lead and one ticket.
     escalation_lock = asyncio.Lock()
+
+    def _escalation_crashed(exc, reason, urgency, guest_phone, call_summary) -> ToolOutcome:
+        escalation_failure.raise_failure(
+            escalation_failure.Failure(
+                host_user_id=host_user_id,
+                call_session_id=call_session_id,
+                property_name=None,
+                reason=reason,
+                urgency=urgency,
+                service="escalation",
+                error=type(exc).__name__,
+                guest_phone=guest_phone,
+                call_summary=call_summary,
+            )
+        )
+        return ToolOutcome.business_error(escalation_failure.GUEST_REPLY)
+
+    def _note_escalation_failure(result) -> None:
+        # The phrase guard replaces the next reply with the failure line rather than the usual "noted".
+        if isinstance(result, ToolOutcome) and result.text == escalation_failure.GUEST_REPLY:
+            state.escalation_failed = True
+
     # Every tool below goes through app/voice/tool_contract.py's voice_tool:
     # validation against its own signature (the same source pipecat builds
     # the LLM schema from), exactly one structured result envelope, and
@@ -850,6 +872,10 @@ def build_voice_tools(
                 state.mark_escalated()
             except ValidationError as exc:
                 result = ToolOutcome.invalid_arguments(exc)
+            except Exception as exc:  # noqa: BLE001 - whatever broke, the request must still reach someone
+                logger.exception("escalate_to_host failed for call_session_id={}", call_session_id)
+                result = _escalation_crashed(exc, reason, urgency, guest_phone or caller_number, call_summary)
+            _note_escalation_failure(result)
         await params.result_callback(result)
 
     @tool()
@@ -894,6 +920,10 @@ def build_voice_tools(
                 state.mark_escalated()
             except ValidationError as exc:
                 result = ToolOutcome.invalid_arguments(exc)
+            except Exception as exc:  # noqa: BLE001 - whatever broke, the request must still reach someone
+                logger.exception("request_host_transfer failed for call_session_id={}", call_session_id)
+                result = _escalation_crashed(exc, reason or "Guest asked for the host", "high", caller_number, None)
+            _note_escalation_failure(result)
         await params.result_callback(result)
 
     @tool()

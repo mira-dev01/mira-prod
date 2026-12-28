@@ -20,6 +20,8 @@ CALL_SCORECARD_RULE = "call_scorecard"
 # Tenant-isolation events (app/services/property_scope.py): a tool was handed another host's property, or the
 # agent's spoken reply named one. Operator-only: the payload names a property the host does not own, so it
 # must never reach a host-facing analytics query.
+# An escalation ticket that could not be raised (app/services/escalation_failure.py).
+ESCALATION_FAILURE_RULE = "escalation_failure"
 PROPERTY_ACCESS_DENIED_RULE = "property_access_denied"
 PROPERTY_SCOPE_LEAK_RULE = "property_scope_leak"
 INTERNAL_TELEMETRY_RULES = frozenset(
@@ -27,6 +29,7 @@ INTERNAL_TELEMETRY_RULES = frozenset(
         AUDIO_INPUT_TELEMETRY_RULE,
         CALL_METRICS_RULE,
         CALL_SCORECARD_RULE,
+        ESCALATION_FAILURE_RULE,
         PROPERTY_ACCESS_DENIED_RULE,
         PROPERTY_SCOPE_LEAK_RULE,
     }
