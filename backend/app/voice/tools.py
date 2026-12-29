@@ -68,6 +68,7 @@ from app.schemas.tool import (
     ToolBusinessError,
     UpdateLeadArgs,
 )
+from app.services import emergency
 from app.services import agent_config_service, custom_fields, escalation_failure, lead_service, tool_handlers
 from app.services.amenity_taxonomy import canonicalize_amenities, canonicalize_amenity
 from app.services.property.budget import (
@@ -503,9 +504,9 @@ def build_voice_tools(
         check_in: str | None = None,
         check_out: str | None = None,
         nights: int | None = None,
-        apply_discounts: bool = False,
-        requested_early_checkin: bool = False,
-        requested_late_checkout: bool = False,
+        apply_discounts: bool | None = None,
+        requested_early_checkin: bool | None = None,
+        requested_late_checkout: bool | None = None,
         stay_scope: str | None = None,
         rooms: int | None = None,
     ):
@@ -540,6 +541,10 @@ def build_voice_tools(
                 individual rooms at the room rate. Pass what the guest is actually booking.
             rooms: How many rooms, when stay_scope is "rooms".
         """
+        # The model sends null for a flag it has no view on; Groq rejects the whole call unless the schema allows it.
+        apply_discounts = bool(apply_discounts)
+        requested_early_checkin = bool(requested_early_checkin)
+        requested_late_checkout = bool(requested_late_checkout)
         if await _collect_gate_blocks(
             params,
             "funnel",
@@ -815,7 +820,7 @@ def build_voice_tools(
         property_id: str | None = None,
         guest_phone: str | None = None,
         call_summary: str | None = None,
-        is_booking_request: bool = False,
+        is_booking_request: bool | None = None,
     ):
         """Escalate urgent issue to property host.
 
@@ -832,12 +837,17 @@ def build_voice_tools(
                 wants to book and the host will confirm or take payment). The booking is then read back to the
                 guest first and goes to the host only after they clearly say yes. Leave false for everything else.
         """
+        # The model sends null for a flag it has no view on; Groq rejects the whole call unless the schema allows it.
+        is_booking_request = bool(is_booking_request)
         if is_booking_request and await _readback_blocks(params):
             return
         guest_texts = _recent_guest_texts(params, limit=50)
         mira_texts = _recent_guest_texts(params, limit=100, role="assistant")
         reason = escalation_summary.drop_unheard(reason, mira_texts, guest_texts) or escalation_summary.DEFAULT_REASON
         call_summary = escalation_summary.drop_unheard(call_summary, mira_texts, guest_texts) or None
+        if emergency.is_emergency(reason, *guest_texts[:2]):
+            urgency = "emergency"
+        state.escalation_emergency = urgency == "emergency"
         async with escalation_lock, AsyncSessionLocal() as db:
             try:
                 if property_id:
@@ -908,6 +918,9 @@ def build_voice_tools(
         )
         async with escalation_lock, AsyncSessionLocal() as db:
             try:
+                urgent = emergency.is_emergency(reason, *_recent_guest_texts(params, limit=2))
+                if urgent and not emergency.is_emergency(reason):
+                    reason = f"Emergency: {reason or 'guest asked for the host'}"
                 args = RequestHostTransferArgs(reason=reason)
                 result = await tool_handlers.handle_request_host_transfer(
                     db,
@@ -919,6 +932,8 @@ def build_voice_tools(
                     context_property_id=_uuid_or_none(state.selected_property_id),
                 )
                 state.mark_escalated()
+                if urgent and result in tool_handlers.FELL_BACK_REPLIES:  # no live transfer: a ticket instead
+                    state.escalation_emergency = True
             except ValidationError as exc:
                 result = ToolOutcome.invalid_arguments(exc)
             except Exception as exc:  # noqa: BLE001 - whatever broke, the request must still reach someone
@@ -1197,17 +1212,17 @@ def build_voice_tools(
         budget_basis: str | None = None,
         budget_currency: str | None = None,
         budget_min: float | None = None,
-        budget_approximate: bool = False,
+        budget_approximate: bool | None = None,
         nights: int | None = None,
         num_guests: int | None = None,
         preferred_location: str | None = None,
         purpose_of_stay: str | None = None,
         required_amenities: list[str] | None = None,
         near_landmark: str | None = None,
-        cheaper_than_shown: bool = False,
-        larger_than_shown: bool = False,
-        more_premium_than_shown: bool = False,
-        hosting_gathering: bool = False,
+        cheaper_than_shown: bool | None = None,
+        larger_than_shown: bool | None = None,
+        more_premium_than_shown: bool | None = None,
+        hosting_gathering: bool | None = None,
         price_intent: str | None = None,
     ):
         """Recommend properties from the portfolio matching the guest's needs.
@@ -1291,6 +1306,12 @@ def build_voice_tools(
                 turns it into a price range from the host's own prices and
                 says what that range is. Leave unset otherwise.
         """
+        # The model sends null for a flag it has no view on; Groq rejects the whole call unless the schema allows it.
+        budget_approximate = bool(budget_approximate)
+        cheaper_than_shown = bool(cheaper_than_shown)
+        larger_than_shown = bool(larger_than_shown)
+        more_premium_than_shown = bool(more_premium_than_shown)
+        hosting_gathering = bool(hosting_gathering)
         if await _collect_gate_blocks(
             params,
             "recommend",
@@ -1637,7 +1658,7 @@ def build_voice_tools(
         budget_amount: float | None = None,
         budget_basis: str | None = None,
         budget_min: float | None = None,
-        budget_approximate: bool = False,
+        budget_approximate: bool | None = None,
         preferred_location: str | None = None,
         lead_temperature: LeadTemperature | None = None,
         properties_discussed: list[str] | None = None,
@@ -1723,6 +1744,8 @@ def build_voice_tools(
                 ["arrival_time: 3 PM"]. Only ids from your instructions; only what the guest actually
                 said -- never a guess.
         """
+        # The model sends null for a flag it has no view on; Groq rejects the whole call unless the schema allows it.
+        budget_approximate = bool(budget_approximate)
         # Phase 3.3 (documentation/agent-conversation-improvement.md): an
         # explicit, guest-stated language request is a stronger signal than
         # passive per-turn code-switch detection (Phase 3.1/3.2) and should

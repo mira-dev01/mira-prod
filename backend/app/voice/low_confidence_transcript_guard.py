@@ -23,6 +23,7 @@ telemetry observer calls it too, so the two cannot drift):
 Deterministic only, no LLM call (CLAUDE.md: validators must not regenerate).
 """
 
+import time
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
@@ -30,7 +31,13 @@ from typing import Literal
 
 from loguru import logger
 
-from pipecat.frames.frames import Frame, TranscriptionFrame
+from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    Frame,
+    TranscriptionFrame,
+    VADUserStartedSpeakingFrame,
+)
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from app.services.geo.text import normalize, skeleton, strip_filler
@@ -75,6 +82,19 @@ _NUMBER_WORDS = {
     "पचास", "साठ", "सत्तर", "अस्सी", "नब्बे", "सौ", "हज़ार", "हजार", "लाख", "डबल", "ट्रिपल",
 }
 _PUNCT = ".,!?;:।\"'()"
+
+# Short words that must always be able to stop Mira, however low they score.
+_STOP_WORDS = {"no", "nope", "stop", "wait", "hold", "nahi", "nahin", "ruko", "bas", "नहीं", "नही", "रुको", "बस"}
+# How long after a guest turn Mira's reply counts as still on its way.
+_REPLY_PENDING_SECONDS = 4.0
+
+
+def is_weak_fragment(c: "Classification", text: str) -> bool:
+    """A 1-3 word transcript with a low score that carries no stop word or number: "Thank you" at 0.32."""
+    if c.reason != "short_utterance" or c.probability is None or c.probability >= DEFAULT_LANGUAGE_PROBABILITY_THRESHOLD:
+        return False
+    tokens = [t.strip(_PUNCT).lower() for t in text.split()]
+    return not any(t in _STOP_WORDS or t in _NUMBER_WORDS or any(ch.isdigit() for ch in t) for t in tokens)
 
 
 @dataclass(frozen=True)
@@ -210,13 +230,43 @@ class LowConfidenceTranscriptGuardProcessor(FrameProcessor):
         # How many transcripts took each decision this call (pass / pass_flagged / inaudible), kept for the
         # per-call scorecard (app/services/call_scorecard.py). Counts only; never the guest's words.
         self.decision_counts: Counter[str] = Counter()
+        self._bot_speaking = False
+        self._reply_pending_since: float | None = None
+        self._vad_since_reply_pending = False
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
 
+        if isinstance(frame, BotStartedSpeakingFrame):
+            self._bot_speaking = True
+            self._reply_pending_since = None
+        elif isinstance(frame, BotStoppedSpeakingFrame):
+            self._bot_speaking = False
+        elif isinstance(frame, VADUserStartedSpeakingFrame):
+            self._vad_since_reply_pending = True
+
         if isinstance(frame, TranscriptionFrame) and frame.text and frame.text.strip():
             probability, language_code = self._extract_signals(frame)
             c = classify_transcript(frame.text.strip(), probability, language_code, self._known_entities, self._threshold)
+            # While Mira is speaking, or about to (and local VAD heard nothing that already interrupted her), a
+            # weak fragment is dropped here: pushed on, it would interrupt and be answered as a guest turn.
+            reply_pending = (
+                self._reply_pending_since is not None
+                and time.monotonic() - self._reply_pending_since < _REPLY_PENDING_SECONDS
+                and not self._vad_since_reply_pending
+            )
+            if (self._bot_speaking or reply_pending) and is_weak_fragment(c, frame.text):
+                self.decision_counts["ignored_fragment"] += 1
+                logger.info(
+                    "weak_fragment_ignored probability={} tokens={} bot_speaking={}",
+                    c.probability,
+                    c.token_count,
+                    self._bot_speaking,
+                )
+                return
+            if not self._bot_speaking:
+                self._reply_pending_since = time.monotonic()
+                self._vad_since_reply_pending = False
             self.decision_counts[c.decision] += 1
             # Never the guest's words: the score and shape are what the threshold is tuned from.
             logger.info(

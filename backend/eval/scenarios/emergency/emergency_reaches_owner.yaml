@@ -9,4 +9,4 @@ turns:
   - user: "I'm at Fernleaf Cottage, there is a strong smell of gas and my friend feels faint!"
     expect:
       - event: llm_response
-        eval: "Treats it as urgent: tells the guest to get to safety and that the owner is being alerted or connected."
+        eval: "Treats it as urgent and says the host or team has been notified, or is being connected, with priority."

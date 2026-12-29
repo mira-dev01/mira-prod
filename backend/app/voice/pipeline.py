@@ -13,6 +13,7 @@ app/services/tool_handlers.py) -> Sarvam TTS.
 """
 
 import asyncio
+import functools
 import logging
 import uuid
 from contextlib import asynccontextmanager
@@ -22,7 +23,7 @@ import aiohttp
 from fastapi import WebSocket
 from openai import APIStatusError, RateLimitError
 from pipecat.audio.vad.vad_analyzer import VADParams
-from pipecat.frames.frames import EndFrame, ErrorFrame, LLMConfigureOutputFrame, TTSSpeakFrame
+from pipecat.frames.frames import EndFrame, ErrorFrame, LLMConfigureOutputFrame, LLMTextFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -60,6 +61,7 @@ from app.prompts.system_prompt import (
 )
 from app.schemas.call_classification import QUALIFIED_CALL_TYPES, ClassificationResult
 from app.utils import background as _background
+from app.services import tool_handlers
 from app.services import (
     transcript_markers,
     call_classification_service,
@@ -399,6 +401,11 @@ class _ReplyGap:
             self._held = False
 
 
+# Spoken when a model call fails outright, so the caller is never left in silence.
+_LLM_FAILURE_LINE = "Sorry, I lost you there for a moment. Could you say that once more?"
+_LLM_FAILURE_LINE_HI = "माफ़ कीजिए, आपकी बात मुझ तक ठीक से नहीं पहुँची। क्या आप एक बार फिर बता सकते हैं?"
+
+
 class _FallbackGroqLLMService(GroqLLMService):
     """GroqLLMService that retries a live 429 against the next model in
     settings.groq_models immediately, in the same call, instead of failing
@@ -416,6 +423,19 @@ class _FallbackGroqLLMService(GroqLLMService):
         self._hold_nudges = None
         self._release_nudges = None
         self._next_failover_filler_index = 0
+        self._spoken_language = None
+
+    def set_spoken_language_provider(self, provider) -> None:
+        self._spoken_language = provider
+
+    async def _process_context(self, context):
+        try:
+            await super()._process_context(context)
+        except Exception:
+            language = str(self._spoken_language() or "") if self._spoken_language else ""
+            line = _LLM_FAILURE_LINE_HI if language.lower().startswith("hi") else _LLM_FAILURE_LINE
+            await self.push_frame(LLMTextFrame(line))
+            raise
 
     def set_reply_gap_hooks(self, *, hold_nudges, release_nudges) -> None:
         """hold_nudges: async callable; release_nudges: sync callable. Used by
@@ -1355,6 +1375,7 @@ async def _record_scorecard(
     call_metrics: CallMetricsCollector,
     transcript: str | None,
     guard_decisions: dict[str, int] | None,
+    audio_summary: dict | None = None,
 ) -> None:
     """Score the finished call (app/services/call_scorecard.py) and store it as a `call_scorecard` row.
     Runs as the LAST post-call step, after leads have been back-filled or removed, so "what the call led
@@ -1364,7 +1385,8 @@ async def _record_scorecard(
     try:
         outcome = await call_scorecard.load_outcome(db, call_session_id)
         card = call_scorecard.build_scorecard(
-            transcript=transcript, metrics_summary=call_metrics.summary, guard_decisions=guard_decisions, outcome=outcome
+            transcript=transcript, metrics_summary=call_metrics.summary, guard_decisions=guard_decisions, outcome=outcome,
+            audio_summary=audio_summary,
         )
         db.add(
             CallQualityEvent(
@@ -1645,7 +1667,17 @@ async def _run_pipeline_inner(
     # Code-level backstop for the "let me loop in the host" ban in
     # GOLDEN_RULES -- prompting alone has failed on this exact wording
     # repeatedly across real calls. See app/voice/escalation_phrase_guard.py.
-    escalation_guard = EscalationPhraseGuardProcessor(conversation_state)
+    escalation_guard = EscalationPhraseGuardProcessor(
+        conversation_state,
+        on_unbacked_claim=functools.partial(
+            tool_handlers.raise_claimed_ticket,
+            call_session_id=call_session_id,
+            host_user_id=host_user_id,
+            guest_profile_id=guest_profile_id,
+            guest_phone=caller_number,
+            state=conversation_state,
+        ),
+    )
     # Drops a spurious LLM re-invocation when pipecat's own deferred
     # context-push (bundling function-call results that arrive while the
     # bot is speaking) fires with nothing new since the last completion --
@@ -1752,6 +1784,8 @@ async def _run_pipeline_inner(
             ),
         )
         llm = _build_llm()
+        if isinstance(llm, _FallbackGroqLLMService):
+            llm.set_spoken_language_provider(lambda: conversation_state.current_spoken_language)
         if isinstance(llm, _FallbackGroqLLMService):
             # LLM failover speaks a short filler and must keep the silence
             # watchdog from nudging "Hello? Are you there?" while the retry
@@ -2308,6 +2342,7 @@ async def _run_pipeline_inner(
                         call_metrics,
                         transcript,
                         dict(low_confidence_transcript_guard.decision_counts),
+                        audio_input_observer.summary if audio_input_observer is not None else None,
                     )
 
                 steps.log_summary()

@@ -279,6 +279,20 @@ _PERCENT_TOLERANCE = 0.01
 # A claim about a specific thing ("free parking", "breakfast included") must be about the same thing on file.
 _SUBJECT_CLAIMS = frozenset({"free", "included", "waived"})
 _WORDS_RE = re.compile(r"[a-z\u0900-\u097F]{3,}")
+# "includes" is a money claim only when the sentence is about something a guest could be charged for.
+_BILLABLE_RE = re.compile(
+    r"\b(?:breakfast|lunch|dinner|meals?|food|parking|pick[- ]?up|drop|transfer|laundry|mattress|extra|bonfire"
+    r"|cleaning|service|price[sd]?|pricing|rates?|tariff|costs?|charge[sd]?|tax(?:es)?|gst|fees?|deposit|amount|total"
+    r"|night(?:ly|s)?|rupees?|rs)\b|₹|नाश्ता|खाना|भोजन|किराया|कीमत|दाम|रात",
+    re.IGNORECASE,
+)
+
+
+def _describes_the_room(text: str, mention: money_text.MoneyMention, corpus: "SupportCorpus") -> bool:
+    """True for "the room includes two king-size beds": no billable thing is named, and what follows is on file."""
+    if mention.text.lower() not in ("includes", "included") or _BILLABLE_RE.search(text):
+        return False
+    return bool(mention.subject) and set(mention.subject) <= corpus.supporting_words
 
 
 @dataclass(frozen=True)
@@ -400,6 +414,7 @@ class SupportCorpus:
         self._topics = extract_topics(supporting)  # the guest asking about a topic doesn't make it true
         self._offerable = extract_topics(supporting + " \n" + " \n".join(self._portfolio))
         self._words = set(re.findall(r"[a-z]{3,}", everything.lower()))
+        self._supporting_words = set(re.findall(r"[a-z]{3,}", supporting.lower()))
         self._dirty = False
 
     @property
@@ -435,6 +450,13 @@ class SupportCorpus:
         if self._dirty:
             self._rebuild()
         return self._offerable
+
+    @property
+    def supporting_words(self) -> set[str]:
+        """Words from facts and tool results only -- never from the guest."""
+        if self._dirty:
+            self._rebuild()
+        return self._supporting_words
 
     @property
     def words(self) -> set[str]:
@@ -475,6 +497,8 @@ def analyze_money(sentence: str, corpus: SupportCorpus) -> list[MoneyFinding]:
         for mention in money_text.extract_claims(text):
             claim = mention.claim
             if claim in money_text.DISCOUNT_LIKE and money_text.is_negated(text, mention.start):
+                continue
+            if claim == "included" and _describes_the_room(text, mention, corpus):
                 continue
             subject = set(mention.subject) if claim in _SUBJECT_CLAIMS else set()
             source = next(

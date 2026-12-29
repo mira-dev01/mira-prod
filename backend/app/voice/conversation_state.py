@@ -220,6 +220,8 @@ class ConversationState:
     escalated: bool = False
     # A ticket could not be raised and the guest has not been told yet (escalation_phrase_guard says it).
     escalation_failed: bool = False
+    # An emergency was raised and the guest has not been answered yet (escalation_phrase_guard says the line).
+    escalation_emergency: bool = False
 
     # Owned end-to-end by Phase 5 (closing lifecycle) -- declared here so
     # this dataclass ships its complete shape once. "farewell_pending" is

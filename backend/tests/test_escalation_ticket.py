@@ -325,3 +325,25 @@ async def test_a_transfer_request_cannot_write_an_unheard_discount_on_the_ticket
 
     [ticket] = await _tickets(test_call_session.id)
     assert "10%" not in ticket.detail and "10%" not in ticket.summary
+
+
+async def test_a_gas_leak_is_tagged_emergency_whatever_urgency_the_model_chose(db_session, test_user, test_call_session):
+    state = ConversationState()
+    tool = _escalate(test_user, test_call_session, state)
+    params = _Params([_guest("There is a strong smell of gas and my friend feels faint")])
+
+    await tool(params, reason="guest reports a problem", urgency="medium")
+
+    [ticket] = await _tickets(test_call_session.id)
+    assert ticket.urgency == "emergency" and state.escalation_emergency
+
+
+async def test_a_claim_with_no_escalation_gets_a_real_ticket(db_session, test_user, test_call_session):
+    state = ConversationState()
+
+    await tool_handlers.raise_claimed_ticket(
+        "I've let the host know.", test_call_session.id, test_user.id, None, None, state
+    )
+
+    [ticket] = await _tickets(test_call_session.id)
+    assert ticket.kind == "escalation" and ticket.urgency == "medium" and state.escalated

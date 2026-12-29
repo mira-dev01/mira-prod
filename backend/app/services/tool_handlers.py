@@ -43,6 +43,7 @@ from app.database import AsyncSessionLocal
 from app.services import (
     account_profiles,
     calendar_service,
+    emergency,
     escalation_failure,
     notification_preferences_service,
     guest_booking_service,
@@ -1112,6 +1113,27 @@ async def _open_ticket_with_retries(db: AsyncSession, **ticket):
     return None
 
 
+async def raise_claimed_ticket(
+    claim: str,
+    call_session_id: uuid.UUID | None,
+    host_user_id: uuid.UUID,
+    guest_profile_id: uuid.UUID | None,
+    guest_phone: str | None,
+    state,
+) -> None:
+    """Mira told the guest the host knows, without calling escalate_to_host: make it true."""
+    args = EscalateToHostArgs(
+        reason=f'Mira told the guest the host would follow up: "{claim.strip()[:180]}"',
+        urgency="medium",
+        guest_phone=guest_phone,
+    )
+    state.mark_escalated()
+    async with AsyncSessionLocal() as db:
+        result = await handle_escalate_to_host(db, args, call_session_id, host_user_id, guest_profile_id)
+    if isinstance(result, ToolOutcome):
+        state.escalation_failed = True  # the guard says so on the next reply
+
+
 async def handle_escalate_to_host(
     db: AsyncSession,
     args: EscalateToHostArgs,
@@ -1132,6 +1154,8 @@ async def handle_escalate_to_host(
     escalation still goes through -- rather than failing the whole call, so
     a stale/bad id from the model never blocks a guest from reaching the
     host."""
+    if emergency.is_emergency(args.reason):
+        args = args.model_copy(update={"urgency": "emergency"})
     property_ = await _get_property(db, args.property_id, host_user_id) if args.property_id else None
     if property_ is None and args.property_id:
         # Another host's property is logged for the operator and left off -- the escalation itself still goes
@@ -1320,6 +1344,8 @@ _HOST_UNAVAILABLE_REPLY = (
     "The host isn't available to take the call at the moment. I've let them know, and they'll follow up with "
     "you shortly."
 )
+# Either of these means no live transfer happened and the request went to the host as a ticket.
+FELL_BACK_REPLIES = (_WHATSAPP_FOLLOW_UP_REPLY, _HOST_UNAVAILABLE_REPLY)
 
 
 async def handle_request_host_transfer(

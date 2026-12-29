@@ -292,6 +292,7 @@ class AudioInputObserver(FrameProcessor):
         self._last_lang: str | None = None
         self._lang_counts: Counter = Counter()
         self._counters: Counter = Counter()
+        self.summary: dict | None = None
         self._language_probabilities: list[float] = []
         self._processing_seconds = 0.0
 
@@ -570,6 +571,7 @@ class AudioInputObserver(FrameProcessor):
                 "observer_overhead_ms": _r(self._processing_seconds * 1000.0, 1),
                 **{key: value for key, value in sorted(self._counters.items())},
             }
+            self.summary = summary
             self._quality.record(
                 ValidationResult(
                     rule=AUDIO_INPUT_TELEMETRY_RULE,

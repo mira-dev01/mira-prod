@@ -12,7 +12,8 @@ A call is FLAGGED when any of these holds (thresholds below, from docs/tasks/cal
   * inaudible_turns     -- two or more guest turns became "[inaudible]";
   * tool_error          -- any tool failed;
   * quick_hangup        -- the guest hung up within 10 s of Mira starting to speak;
-  * slow_response       -- Mira took over 3 s to start answering at least once.
+  * slow_response       -- Mira took over 3 s to start answering at least once;
+  * false_interruption  -- Mira was cut off twice or more by sound that was not a real guest turn.
 """
 
 import re
@@ -31,6 +32,7 @@ REPEATED_QUESTION_MIN_REPEATS = 2
 INAUDIBLE_TURNS_MIN = 2
 QUICK_HANGUP_WITHIN_SECONDS = 10.0
 SLOW_RESPONSE_SECONDS = 3.0
+FALSE_INTERRUPTIONS_MIN = 2
 
 # Two questions are "the same" when their wording is almost identical, or they share a third of their words.
 # The word-overlap rule is what catches the real failure: on test call 56947e99 Mira asked one thing four times
@@ -51,6 +53,7 @@ REASON_LABELS = {
     "tool_error": "A tool failed",
     "quick_hangup": "Guest hung up right after Mira spoke",
     "slow_response": "Mira was slow to answer",
+    "false_interruption": "Mira was cut off by noise or a stray word",
 }
 
 
@@ -137,6 +140,7 @@ def build_scorecard(
     metrics_summary: dict | None,
     guard_decisions: dict[str, int] | None = None,
     outcome: dict | None = None,
+    audio_summary: dict | None = None,
 ) -> dict:
     """The scorecard for one call. `metrics_summary` is the call_metrics summary (None for a call that
     predates it); `guard_decisions` the low-confidence guard's counts; `outcome` from `load_outcome`.
@@ -152,6 +156,13 @@ def build_scorecard(
     tool_no_results = {k: v for k, v in (summary.get("tool_no_results") or {}).items() if v}
     ended_by = end_label(summary.get("end_frame"), summary.get("end_reason")) if summary else None
     after_bot = summary.get("seconds_from_last_bot_start_to_end")
+    # Barge-ins with no words behind them, or only words the audio checks distrust.
+    false_interruptions = (
+        None
+        if audio_summary is None
+        else int(audio_summary.get("phantom_barge_ins") or 0)
+        + int(audio_summary.get("barge_in_outcome_transcript_suspect") or 0)
+    )
 
     flags: list[dict] = []
     failed = (outcome or {}).get("escalation_failed")
@@ -168,7 +179,12 @@ def build_scorecard(
     if longest_gap is not None and longest_gap > SLOW_RESPONSE_SECONDS:
         flags.append({"code": "slow_response", "detail": f"{longest_gap:.1f}s to start answering"})
 
+    if false_interruptions is not None and false_interruptions >= FALSE_INTERRUPTIONS_MIN:
+        flags.append({"code": "false_interruption", "detail": f"{false_interruptions} times"})
+
     return {
+        "false_interruptions": false_interruptions,
+        "ignored_fragments": int((guard_decisions or {}).get("ignored_fragment") or 0),
         "guard_decisions": dict(guard_decisions or {}),
         "inaudible_turns": inaudible,
         "repeated_question_repeats": repeats,

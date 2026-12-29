@@ -36,6 +36,8 @@ flow through this exact position, in order, with no cross-stream timing
 involved.
 """
 
+import re
+
 from loguru import logger
 
 from pipecat.frames.frames import (
@@ -47,11 +49,25 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
+from app.utils import background
 from app.services.escalation_failure import GUEST_REPLY
 
 SAFE_REPLACEMENT_TEXT = (
     "Okay, I've noted your details -- the host will follow up with you on WhatsApp shortly to confirm."
 )
+EMERGENCY_TEXT = "This sounds urgent. I have notified the host/team on high priority."
+
+# A reply that says the host has been, or is about to be, told. Offers ("I can check with the host") and
+# questions ("should I let the host know?") don't count. English and Hinglish only.
+_CLAIM = re.compile(
+    r"\bi(?:'ve| have|'ll| will)\s+(?:now\s+|already\s+)?(?:let|told|tell|inform\w*|notif\w*|alert\w*)\b"
+    r"[^.?!]{0,25}\b(?:host|owner|team)\b"
+    r"|\b(?:host|owner|team)\s+(?:has been|have been|is being)\s+(?:told|informed|notified|alerted)"
+    r"|\b(?:host|owner|team)\s+ko\s+(?:bata|inform kar)\s*diya",
+    re.IGNORECASE,
+)
+# Each of these records the request itself, so a claim after one of them is true.
+_RECORDING_TOOLS = frozenset({"escalate_to_host", "request_host_transfer", "send_photos", "send_property_list"})
 # Said instead when the ticket could not be raised (app/services/escalation_failure.py).
 FAILED_REPLACEMENT_TEXT = GUEST_REPLY
 
@@ -61,17 +77,45 @@ class EscalationPhraseGuardProcessor(FrameProcessor):
     escalate_to_host fires with SAFE_REPLACEMENT_TEXT -- see module docstring
     for why detecting bad phrasings first was abandoned."""
 
-    def __init__(self, conversation_state=None):
+    def __init__(self, conversation_state=None, on_unbacked_claim=None):
         super().__init__()
         self._state = conversation_state
         self._armed = False
         self._buffering = False
         self._buffer: list[str] = []
+        self._on_unbacked_claim = on_unbacked_claim  # async (claim: str) -> None
+        self._recorded = False
+        self._heard: list[str] = []
+
+    def _check_claim(self) -> None:
+        """A reply that claims the host was told, with nothing recorded, gets a real ticket raised behind it."""
+        text = "".join(self._heard)
+        self._heard = []
+        escalated = self._state is not None and self._state.escalated
+        if self._on_unbacked_claim is None or self._recorded or escalated or not _CLAIM.search(text):
+            return
+        logger.warning("EscalationPhraseGuardProcessor: the reply claimed the host was told; raising the ticket")
+        self._recorded = True
+        background.spawn(self._on_unbacked_claim(text))
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
 
+        if isinstance(frame, LLMFullResponseStartFrame):
+            self._heard = []
+        elif isinstance(frame, LLMTextFrame):
+            self._heard.append(frame.text)
+        elif isinstance(frame, LLMFullResponseEndFrame):
+            self._check_claim()
+
         if isinstance(frame, FunctionCallsStartedFrame):
+            if any(fc.function_name in _RECORDING_TOOLS for fc in frame.function_calls):
+                self._recorded = True
+            if self._state is not None and any(
+                fc.function_name == "escalate_to_host" and fc.arguments.get("urgency") == "emergency"
+                for fc in frame.function_calls
+            ):
+                self._state.escalation_emergency = True
             if any(fc.function_name == "escalate_to_host" for fc in frame.function_calls):
                 # Stays armed across a tool-call-only cycle with no text of
                 # its own (this frame's own cycle) -- only a cycle that
@@ -82,7 +126,9 @@ class EscalationPhraseGuardProcessor(FrameProcessor):
 
         # A failed ticket arms the guard by itself: the reply that reports the tool result must be the failure line.
         failed = self._state is not None and self._state.escalation_failed
-        if not self._armed and not self._buffering and not (failed and isinstance(frame, LLMFullResponseStartFrame)):
+        emergency = self._state is not None and self._state.escalation_emergency
+        arms_itself = (failed or emergency) and isinstance(frame, LLMFullResponseStartFrame)
+        if not self._armed and not self._buffering and not arms_itself:
             await self.push_frame(frame, direction)
             return
 
@@ -114,9 +160,13 @@ class EscalationPhraseGuardProcessor(FrameProcessor):
             )
             self._armed = False
             await self.push_frame(LLMFullResponseStartFrame())
+            line = FAILED_REPLACEMENT_TEXT if failed else SAFE_REPLACEMENT_TEXT
+            if emergency:  # never claims anyone was told when the ticket failed
+                line = f"This sounds urgent. {FAILED_REPLACEMENT_TEXT}" if failed else EMERGENCY_TEXT
+                self._state.escalation_emergency = False
             if failed:
                 self._state.escalation_failed = False
-            await self.push_frame(LLMTextFrame(FAILED_REPLACEMENT_TEXT if failed else SAFE_REPLACEMENT_TEXT))
+            await self.push_frame(LLMTextFrame(line))
             await self.push_frame(frame, direction)
             return
 

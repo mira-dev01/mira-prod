@@ -34,7 +34,11 @@ from pipecat.services.sarvam.tts import SarvamTTSService
 from pipecat.transcriptions.language import Language
 
 from app.voice.conversation_state import ConversationState
-from app.voice.low_confidence_transcript_guard import INAUDIBLE_MARKER
+from app.voice.low_confidence_transcript_guard import (
+    DEFAULT_LANGUAGE_PROBABILITY_THRESHOLD,
+    INAUDIBLE_MARKER,
+    LowConfidenceTranscriptGuardProcessor,
+)
 
 # Sarvam STT tags codemixed Hindi/English speech (and anything it can't
 # confidently place) as Hindi -- see _map_language_code_to_enum's fallback in
@@ -45,6 +49,11 @@ _HINDI_LANGUAGES = {Language.HI, Language.HI_IN}
 
 DEFAULT_TTS_LANGUAGE = Language.EN_IN
 HINDI_TTS_LANGUAGE = Language.HI_IN
+
+
+def _confident_enough(frame: TranscriptionFrame) -> bool:
+    probability, _ = LowConfidenceTranscriptGuardProcessor._extract_signals(frame)
+    return probability is None or probability >= DEFAULT_LANGUAGE_PROBABILITY_THRESHOLD
 
 
 class LanguageSyncProcessor(FrameProcessor):
@@ -67,7 +76,12 @@ class LanguageSyncProcessor(FrameProcessor):
 
         # The [inaudible] marker is not speech in any language: it must not move the TTS voice
         # or the detected spoken language.
-        if isinstance(frame, TranscriptionFrame) and frame.language is not None and frame.text != INAUDIBLE_MARKER:
+        if (
+            isinstance(frame, TranscriptionFrame)
+            and frame.language is not None
+            and frame.text != INAUDIBLE_MARKER
+            and _confident_enough(frame)
+        ):
             if self._conversation_state is not None:
                 self._conversation_state.current_spoken_language = frame.language
 
