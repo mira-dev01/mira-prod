@@ -71,9 +71,9 @@ function SettingsPageContent() {
     try {
       await api.auth.updateMe({ lead_exophone: leadExophone || null });
       await refreshUser();
-      toast.success("Call intake number saved");
+      toast.success("Agent Call Intake Number saved");
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Failed to save call intake number");
+      toast.error(err instanceof ApiError ? err.message : "Failed to save Agent Call Intake Number");
     } finally {
       setSubmitting(false);
     }
@@ -154,16 +154,16 @@ function SettingsPageContent() {
             </Fact>
 
             <Cell className="md:col-span-6 lg:col-span-4">
-              <CellTitle>Call intake number</CellTitle>
+              <CellTitle>Agent Call Intake Number</CellTitle>
               <CellLead>The number guests call to reach Mira.</CellLead>
               <CapabilityNotice
                 capabilityId="lead_agent"
-                whenOff="The Portfolio Lead Agent is off in your features. Saving a number here turns it back on -- Mira answers whenever a call intake number is saved."
+                whenOff="The Portfolio Lead Agent is off in your features. Saving a number here turns it back on -- Mira answers whenever an Agent Call Intake Number is saved."
               />
               <form onSubmit={handleSaveLeadExophone} className="flex gap-2">
                 <Input
-                  aria-label="Call intake number"
-                  placeholder="+9180XXXXXXXX"
+                  aria-label="Agent Call Intake Number"
+                  placeholder="0XXXXXXXXXX"
                   value={leadExophone}
                   onChange={(e) => setLeadExophone(e.target.value)}
                 />

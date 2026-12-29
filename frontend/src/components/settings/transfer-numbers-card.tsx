@@ -38,12 +38,13 @@ export function TransferNumbersCard() {
 
   return (
     <Cell id="transfer-numbers" className="md:col-span-6 lg:col-span-4">
-      <CellTitle>Host transfer number</CellTitle>
+      <CellTitle>{perProperty ? "Host transfer numbers" : "Personal phone (optional)"}</CellTitle>
       <CellLead>Where live calls and alerts reach you.</CellLead>
       <div className="flex flex-col gap-5">
         <AccountNumberForm
           initial={user?.phone ?? ""}
-          label={perProperty ? "Main number" : "Your number"}
+          label="Personal phone (optional)"
+          hideLabel={!perProperty}
           onSaved={refreshUser}
         />
         {perProperty && <PropertyGroupsEditor />}
@@ -56,10 +57,12 @@ export function TransferNumbersCard() {
 function AccountNumberForm({
   initial,
   label,
+  hideLabel,
   onSaved,
 }: {
   initial: string;
   label: string;
+  hideLabel: boolean;
   onSaved: () => Promise<void>;
 }) {
   const [phone, setPhone] = useState(initial);
@@ -71,9 +74,9 @@ function AccountNumberForm({
     try {
       await api.auth.updateMe({ phone: phone.trim() || null });
       await onSaved();
-      toast.success("Transfer number saved");
+      toast.success("Personal phone saved");
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Couldn't save the transfer number");
+      toast.error(err instanceof ApiError ? err.message : "Couldn't save your personal phone");
     } finally {
       setSaving(false);
     }
@@ -81,7 +84,7 @@ function AccountNumberForm({
 
   return (
     <form onSubmit={handleSave} className="space-y-1.5">
-      <Label htmlFor="account-transfer-number" className={label === "Your number" ? "sr-only" : undefined}>
+      <Label htmlFor="account-transfer-number" className={hideLabel ? "sr-only" : undefined}>
         {label}
       </Label>
       <div className="flex gap-2">
@@ -238,7 +241,7 @@ function PropertyGroupsEditor() {
       ))}
       {unassigned.length > 0 && (
         <p className="text-[13px] text-muted-foreground">
-          Using your main number: {unassigned.map((p) => p.name).join(", ")}
+          Using your personal phone: {unassigned.map((p) => p.name).join(", ")}
         </p>
       )}
       <div className="flex flex-wrap gap-2">

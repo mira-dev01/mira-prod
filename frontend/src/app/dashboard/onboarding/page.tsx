@@ -87,7 +87,7 @@ export default function OnboardingPage() {
   const [finishFailed, setFinishFailed] = useState(false);
 
   // This wizard is for brand-new hosts only. Anyone who already has a profile
-  // (onboarding finished, or the profile step saved a name + business number
+  // (onboarding finished, or the profile step saved a name + Agent Call Intake Number
   // but the final "complete" call never landed) is sent to the dashboard --
   // never shown the form again. If the state can't be loaded we also leave:
   // the dashboard gate fails open the same way, and an unknown host must not
@@ -306,11 +306,11 @@ export default function OnboardingPage() {
 
           {step === 2 && (
             <form onSubmit={goNext} className="space-y-4">
-              <SubField label="Business number" htmlFor="ob-business-phone">
+              <SubField label="Agent Call Intake Number" htmlFor="ob-business-phone">
                 <Input
                   id="ob-business-phone"
                   required
-                  placeholder="+91XXXXXXXXXX"
+                  placeholder="0XXXXXXXXXX"
                   value={businessPhone}
                   onChange={(e) => setBusinessPhone(e.target.value)}
                 />

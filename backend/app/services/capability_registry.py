@@ -126,7 +126,7 @@ _PROPERTY_PHONE = Requirement(
     "property_phone", "A guest phone number assigned to a property", True, "Assign a number", "/dashboard/properties"
 )
 _HOST_PHONE_SOFT = Requirement(
-    "host_phone", "A transfer number for alerts and live transfers", False, "Set it up", "/dashboard/settings"
+    "host_phone", "Personal phone for alerts and live transfers", False, "Set it up", "/dashboard/settings"
 )
 
 CAPABILITIES: tuple[Capability, ...] = (
@@ -157,18 +157,18 @@ CAPABILITIES: tuple[Capability, ...] = (
         activation="preference",
         enforcement="advisory",
         default_enabled=True,
-        on_effect="Calls to your call intake number run the Lead Agent across all your properties.",
-        off_effect="Removed from your setup checklist. The Lead Agent only answers while a call intake number is saved.",
+        on_effect="Calls to your Agent Call Intake Number run the Lead Agent across all your properties.",
+        off_effect="Removed from your setup checklist. The Lead Agent only answers while an Agent Call Intake Number is saved.",
         hard_dependencies=("property_management",),
         requirements=(
-            Requirement("lead_number", "Call intake number saved", True, "Add the number", "/dashboard/settings"),
+            Requirement("lead_number", "Agent Call Intake Number saved", True, "Add the number", "/dashboard/settings"),
             _HAS_PROPERTY,
         ),
         routes=("/dashboard/settings", "/dashboard/leads"),
         voice_tools=("recommend_properties", "update_lead"),
         live_requirement="lead_number",
         live_block_reason=(
-            "Mira is still answering calls on your call intake number. Clear that number in Settings first -- "
+            "Mira is still answering calls on your Agent Call Intake Number. Clear that number in Settings first -- "
             "turning this off here alone would not stop those calls."
         ),
         onboarding_setup="lead_number",
@@ -198,7 +198,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         activation="core",
         enforcement="always_on",
         default_enabled=True,
-        on_effect="Escalations reach you in-app, by email and WhatsApp; live transfers dial your transfer number.",
+        on_effect="Escalations reach you in-app, by email and WhatsApp; live transfers dial your personal phone or property transfer number.",
         off_effect="",
         requirements=(_HOST_PHONE_SOFT,),
         integrations=(IntegrationRef("twilio_whatsapp", required=False), IntegrationRef("email", required=False)),

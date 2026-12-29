@@ -57,7 +57,7 @@ async def onboard_host(
     if payload.business_phone != current_user.lead_exophone:
         existing_exophone = await db.scalar(select(User).where(User.lead_exophone == payload.business_phone))
         if existing_exophone is not None:
-            raise HTTPException(status.HTTP_409_CONFLICT, "That business number is already registered")
+            raise HTTPException(status.HTTP_409_CONFLICT, "That Agent Call Intake Number is already registered")
 
     current_user.name = payload.name
     current_user.phone = payload.phone
@@ -125,7 +125,7 @@ async def update_me(
     if payload.lead_exophone is not None and payload.lead_exophone != current_user.lead_exophone:
         existing = await db.scalar(select(User).where(User.lead_exophone == payload.lead_exophone))
         if existing is not None and existing.id != current_user.id:
-            raise HTTPException(status.HTTP_409_CONFLICT, "That lead intake number is already in use")
+            raise HTTPException(status.HTTP_409_CONFLICT, "That Agent Call Intake Number is already in use")
 
     if payload.twilio_lead_number is not None and payload.twilio_lead_number != current_user.twilio_lead_number:
         existing_twilio = await db.scalar(

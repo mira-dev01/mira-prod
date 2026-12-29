@@ -174,7 +174,7 @@ export function NotificationsCard() {
         </div>
       </SheetRow>
 
-      <SheetRow title="WhatsApp alerts" hint="Sent to your host transfer number.">
+      <SheetRow title="WhatsApp alerts" hint="Sent to your personal phone, or the property group's transfer number.">
         <div className="flex flex-col gap-3">
           <CheckRow
             id="notify-busy"

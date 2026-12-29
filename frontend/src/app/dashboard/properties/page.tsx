@@ -454,12 +454,12 @@ function PropertiesList({
         </div>
       </div>
 
-      {/* Only about the call intake number -- the one number guests dial to
+      {/* Only about the Agent Call Intake Number -- the one number guests dial to
           reach Mira. Gone as soon as one is saved (Exotel or Twilio). */}
       {user && !user.lead_exophone && !user.twilio_lead_number && !phoneBannerDismissed && (
         <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 text-sm">
           <p>
-            Your call intake number isn&apos;t set — guests can&apos;t reach Mira until it is. Set it in{" "}
+            Your Agent Call Intake Number isn&apos;t set — guests can&apos;t reach Mira until it is. Set it in{" "}
             <Link href="/dashboard/settings" className="font-medium underline underline-offset-2">
               Settings › Your account
             </Link>
@@ -531,7 +531,7 @@ function PropertiesList({
                 {property.exophone && <p className="text-[13px] text-muted-foreground">{property.exophone}</p>}
                 {perPropertyTransfer && !property.host_transfer_phone && (
                   <p className="text-[13px] text-(--status-pending-strong)" onClick={(e) => e.stopPropagation()}>
-                    No transfer number. Transfers go to your main number.{" "}
+                    No transfer number. Transfers go to your personal phone.{" "}
                     <Link
                       href="/dashboard/settings#transfer-numbers"
                       className="font-medium underline underline-offset-2"

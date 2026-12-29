@@ -174,7 +174,7 @@ const TRANSFER_MODES = [
 
 /** Where live transfers and host alerts go. Stored with the host's
  * notification preferences; the numbers themselves are managed in
- * Settings > Your account > Host transfer number. */
+ * Settings > Your account > Personal phone (optional). */
 function TransferModeChoice() {
   const { user, setUserData } = useAuth();
   const { refetch } = useCapabilities();

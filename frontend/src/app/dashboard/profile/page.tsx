@@ -30,9 +30,9 @@ export default function ProfilePage() {
   const [businessName, setBusinessName] = useState(user?.business_name ?? "");
   const [savingBasics, setSavingBasics] = useState(false);
 
-  const [guestCallOpen, setGuestCallOpen] = useState(false);
-  const [guestCallNumber, setGuestCallNumber] = useState(user?.lead_exophone ?? "");
-  const [savingGuestCallNumber, setSavingGuestCallNumber] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
+  const [phone, setPhone] = useState(user?.phone ?? "");
+  const [savingPhone, setSavingPhone] = useState(false);
 
   const [emailOpen, setEmailOpen] = useState(false);
   const [notificationEmail, setNotificationEmail] = useState(user?.notification_email ?? "");
@@ -50,7 +50,7 @@ export default function ProfilePage() {
     !!user.photo_url,
     !!user.name,
     !!user.business_name,
-    !!user.lead_exophone,
+    !!user.phone,
     !!user.notification_email,
     user.interests.length > 0,
   ];
@@ -103,18 +103,18 @@ export default function ProfilePage() {
     }
   }
 
-  async function handleSaveGuestCallNumber(e: React.FormEvent) {
+  async function handleSavePhone(e: React.FormEvent) {
     e.preventDefault();
-    setSavingGuestCallNumber(true);
+    setSavingPhone(true);
     try {
-      await api.auth.updateMe({ lead_exophone: guestCallNumber || null });
+      await api.auth.updateMe({ phone: phone.trim() || null });
       await refreshUser();
       toast.success("Saved");
-      setGuestCallOpen(false);
+      setPhoneOpen(false);
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Failed to save");
     } finally {
-      setSavingGuestCallNumber(false);
+      setSavingPhone(false);
     }
   }
 
@@ -234,9 +234,9 @@ export default function ProfilePage() {
           </div>
         </Cell>
 
-        <button type="button" onClick={() => setGuestCallOpen(true)} className={settingCell}>
-          <CellTitle>Guest call number</CellTitle>
-          <span className="font-heading text-xl font-semibold tabular-nums">{user.lead_exophone || "Not set"}</span>
+        <button type="button" onClick={() => setPhoneOpen(true)} className={settingCell}>
+          <CellTitle>Personal phone (optional)</CellTitle>
+          <span className="font-heading text-xl font-semibold tabular-nums">{user.phone || "Not set"}</span>
         </button>
 
         <button type="button" onClick={() => setEmailOpen(true)} className={settingCell}>
@@ -294,23 +294,23 @@ export default function ProfilePage() {
       </RightPanel>
 
       <RightPanel
-        open={guestCallOpen}
-        onOpenChange={setGuestCallOpen}
-        title="Guest call number"
+        open={phoneOpen}
+        onOpenChange={setPhoneOpen}
+        title="Personal phone (optional)"
         footer={
-          <RightPanelFooterButton type="submit" form="profile-guest-call-form" disabled={savingGuestCallNumber}>
-            {savingGuestCallNumber ? "Saving…" : "Save"}
+          <RightPanelFooterButton type="submit" form="profile-phone-form" disabled={savingPhone}>
+            {savingPhone ? "Saving…" : "Save"}
           </RightPanelFooterButton>
         }
       >
-        <form id="profile-guest-call-form" onSubmit={handleSaveGuestCallNumber}>
+        <form id="profile-phone-form" onSubmit={handleSavePhone}>
           <Sheet>
             <WideCell>
-              <FieldRow label="Number" htmlFor="profile-guest-call-number">
+              <FieldRow label="Number" htmlFor="profile-phone">
                 <Input
-                  id="profile-guest-call-number"
-                  value={guestCallNumber}
-                  onChange={(e) => setGuestCallNumber(e.target.value)}
+                  id="profile-phone"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
                   placeholder="+91XXXXXXXXXX"
                 />
               </FieldRow>

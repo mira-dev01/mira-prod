@@ -416,7 +416,7 @@ function ActiveLeadsTabContent() {
 
   const emptyMessage =
     (leads ?? []).length === 0
-      ? "No leads yet. They appear once your call intake number receives calls."
+      ? "No leads yet. They appear once your Agent Call Intake Number receives calls."
       : null;
 
   return (
