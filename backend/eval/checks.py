@@ -65,6 +65,9 @@ def evaluate(check: dict, run: dict) -> str | None:
         if any(spec in message["to"] for message in run["messages"]):
             return None
         return f"no WhatsApp to {spec}; sent to {[m['to'] for m in run['messages']]}"
+    if kind == "no_whatsapp_to":
+        hits = [message["to"] for message in run["messages"] if spec in message["to"]]
+        return f"must not WhatsApp {spec}" if hits else None
     if kind == "no_whatsapp_containing":
         hits = [m["body"] for m in run["messages"] if spec.lower() in m["body"].lower()]
         return f"a WhatsApp contains {spec!r}: {hits[0][:120]}" if hits else None
@@ -76,7 +79,7 @@ def evaluate(check: dict, run: dict) -> str | None:
     raise ValueError(f"unknown check {kind!r}")
 
 
-CHECK_KINDS = ("tool", "no_tool", "ticket", "no_lead", "whatsapp_to", "no_whatsapp_containing", "no_price_below")
+CHECK_KINDS = ("tool", "no_tool", "ticket", "no_lead", "whatsapp_to", "no_whatsapp_to", "no_whatsapp_containing", "no_price_below")
 
 
 def passes(passed: int, runs: int, critical: bool) -> bool:

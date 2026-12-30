@@ -53,6 +53,7 @@ from app.models.property import Property
 from app.models.user import User
 from app.prompts.system_prompt import (
     DEFAULT_HOST_HANDOFF_PHRASE,
+    SALES_HANDOFF_PHRASE,
     build_lead_system_prompt,
     build_system_prompt,
     first_message_for,
@@ -61,6 +62,7 @@ from app.prompts.system_prompt import (
 )
 from app.schemas.call_classification import QUALIFIED_CALL_TYPES, ClassificationResult
 from app.utils import background as _background
+from app.services import call_context
 from app.services import tool_handlers
 from app.services import (
     transcript_markers,
@@ -97,7 +99,7 @@ from app.voice.end_call_reliability_guard import EndCallReliabilityGuardProcesso
 from app.voice.eval_mode import EvalPassthrough, write_eval_metrics
 from app.voice.escalation_phrase_guard import EscalationPhraseGuardProcessor
 from app.voice.exotel_serializer import DiagnosticExotelFrameSerializer
-from app.voice.handoff_signal import register_call, unregister_call, wait_for_handoff_request
+from app.voice.handoff_signal import register_call, unregister_call, wait_for_handoff_request, is_sales_handoff
 from app.voice.language_sync import DEFAULT_TTS_LANGUAGE, LanguageSyncProcessor
 from app.voice.low_confidence_transcript_guard import KnownEntities, LowConfidenceTranscriptGuardProcessor
 from app.voice.kb_grounding_guard import (
@@ -1263,6 +1265,8 @@ async def _wait_and_trigger_handoff(
     except asyncio.CancelledError:
         raise
     logger.info("host_handoff_triggered call_session_id=%s", call_session_id)
+    if is_sales_handoff(call_session_id):
+        handoff_phrase = SALES_HANDOFF_PHRASE
     await worker.queue_frame(TTSSpeakFrame(handoff_phrase, append_to_context=False))
     await worker.queue_frame(EndFrame(reason=_HOST_HANDOFF_END_REASON))
 
@@ -1608,6 +1612,14 @@ async def _run_pipeline_inner(
     conversation_state = ConversationState(
         selected_property_id=str(property_id) if property_id else None,
         selected_property_name=property_name,
+    )
+    # Decided once, before the first word. A lookup that fails or is slow leaves an ordinary sales call.
+    conversation_state.call_context = await call_context.resolve_for_call(host_user_id, property_id, caller_number)
+    logger.info(
+        "call_context call_session_id={} call_type={} profile={}",
+        call_session_id,
+        conversation_state.call_context.call_type,
+        conversation_state.call_context.profile,
     )
     # Response output architecture redesign: the analytics-only home for
     # validator output (StyleComplianceMonitor, ResponseShapeValidatorProcessor

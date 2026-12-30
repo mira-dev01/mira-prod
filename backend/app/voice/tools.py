@@ -48,6 +48,7 @@ from pipecat.services.llm_service import FunctionCallParams
 from loguru import logger
 from pipecat.transcriptions.language import Language
 
+from app.config import settings
 from app.database import AsyncSessionLocal
 from app.models.property import Property
 from app.models.user import User
@@ -68,6 +69,7 @@ from app.schemas.tool import (
     ToolBusinessError,
     UpdateLeadArgs,
 )
+from app.services import lead_routing
 from app.services import emergency
 from app.services import agent_config_service, custom_fields, escalation_failure, lead_service, tool_handlers
 from app.services.amenity_taxonomy import canonicalize_amenities, canonicalize_amenity
@@ -806,10 +808,11 @@ def build_voice_tools(
         """A low-intent ticket, and no alert or claim to the guest. A later yes merges into it and alerts."""
         guest_texts = _recent_guest_texts(params, limit=50)
         phone = guest_phone or caller_number
-        saved = None
+        saved, room, host = None, None, None
         try:
             async with escalation_lock, AsyncSessionLocal() as db:
                 room = await _room_under_discussion(db, guest_texts)
+                host = await db.get(User, host_user_id)
                 summary = escalation_summary.build(
                     num_guests=state.slots.get("num_guests"),
                     check_in=_parse_iso_date(state.slots.get("check_in")),
@@ -831,6 +834,24 @@ def build_voice_tools(
                 )
         except Exception:
             logger.exception("could not ticket an unconfirmed booking, call_session_id={}", call_session_id)
+        if saved is not None and host is not None and not state.booking_followup_sent and settings.twilio_enabled:
+            state.booking_followup_sent = True
+            route = lead_routing.route_for_lead(host, room, "cold")  # low intent: the sales team's by default
+            for number in route.phones:
+                background.spawn(
+                    tool_handlers._alert_host_by_whatsapp(
+                        number,
+                        host_user_id,
+                        room.id if room is not None else None,
+                        call_session_id,
+                        urgency="low",
+                        property_name=room.name if room is not None else "your account",
+                        reason=f"Low guest intent: booking asked, not confirmed. Please follow up on WhatsApp. {reason}",
+                        call_summary=None,
+                        guest_phone=phone,
+                        dashboard_url=f"{settings.frontend_base_url}/dashboard",
+                    )
+                )
         if saved is None:  # someone must still hear of it; the guest was promised nothing, so is told nothing
             escalation_failure.raise_failure(
                 escalation_failure.Failure(

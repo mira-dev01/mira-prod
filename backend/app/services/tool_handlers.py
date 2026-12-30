@@ -20,6 +20,7 @@ from app.config import settings
 from app.utils import background
 from app.integrations import email_client, twilio_client
 from app.integrations.email_templates import build_escalation_email_html, build_photos_email_html
+from app.models.lead import Lead
 from app.models.call_quality_event import WHATSAPP_FAILURE_RULE, CallQualityEvent
 from app.models.call_session import CallSession
 from app.models.property import Property
@@ -49,6 +50,7 @@ from app.services import (
     notification_preferences_service,
     guest_booking_service,
     kb_gap_service,
+    lead_routing,
     lead_service,
     notification_service,
     price_event_service,
@@ -64,7 +66,7 @@ from app.services.property import kb_retrieval
 from app.services.property.pitch_formatter import RecommendationResult
 from app.services.property.retrieval import orchestrator as property_retrieval_orchestrator
 from app.utils.dates import today_ist
-from app.voice.handoff_signal import request_handoff
+from app.voice.handoff_signal import mark_sales_handoff, request_handoff
 from app.voice.tool_contract import ToolOutcome
 
 # Same routable-state constant as webhooks/exotel.py's _ACTIVE_CALL_STATUSES
@@ -1168,6 +1170,12 @@ async def _open_ticket_with_retries(db: AsyncSession, **ticket):
     return None
 
 
+def _route(host: User, property_: Property | None, temperature: str | None, reason: str | None):
+    if emergency.is_emergency(reason):
+        return lead_routing.route_emergency(host, property_)
+    return lead_routing.route_for_lead(host, property_, temperature)
+
+
 async def raise_claimed_ticket(
     claim: str,
     call_session_id: uuid.UUID | None,
@@ -1356,11 +1364,12 @@ async def handle_escalate_to_host(
         # .host_transfer_phone). Unset phone or unconfigured/disabled Twilio
         # no-op silently in _send_escalation_whatsapp, which is why the
         # guest-facing return string below never promises "on WhatsApp".
-        host_phone = failure.host_phone
-        if host_phone and settings.twilio_enabled:
+        # Who is alerted follows the lead's tier (app/services/lead_routing.py).
+        route = _route(host_user, property_, lead_temperature, args.reason)
+        for phone in route.phones if settings.twilio_enabled else ():
             background.spawn(
                 _alert_host_by_whatsapp(
-                    host_phone,
+                    phone,
                     host_user_id,
                     property_uuid,
                     call_session_id,
@@ -1464,11 +1473,13 @@ async def handle_request_host_transfer(
     )
     if transfer_property is None and transfer_property_id:
         await _note_if_foreign(db, str(transfer_property_id), host_user_id, call_session_id, "request_host_transfer")
-    destination_phone = (
-        notification_preferences_service.host_transfer_phone(host_user, transfer_property)
-        if host_user is not None
-        else None
+    lead_temperature = await db.scalar(  # by the call's link: a returning guest's lead began on an earlier call
+        select(Lead.lead_temperature)
+        .join(CallSession, CallSession.lead_id == Lead.id)
+        .where(CallSession.id == call_session_id)
     )
+    route = _route(host_user, transfer_property, lead_temperature, args.reason) if host_user is not None else None
+    destination_phone = route.phone if route is not None else None
     if not _has_usable_host_phone(destination_phone) or call_session_id is None:
         # No transfer destination Exotel could actually dial, or nothing to
         # claim a handoff against (e.g. a browser test call with no real
@@ -1517,7 +1528,24 @@ async def handle_request_host_transfer(
     # This transfer path is Exotel/telephony only -- deliberately does NOT
     # check settings.twilio_enabled anywhere in this function. Twilio
     # outages must never block a live call transfer.
+    if route.target == "sales":
+        mark_sales_handoff(call_session_id)  # before the signal: the spoken line is chosen when it fires
     request_handoff(call_session_id)
+    for phone in route.phones[1:] if settings.twilio_enabled else ():  # told while the first number rings
+        background.spawn(
+            _alert_host_by_whatsapp(
+                phone,
+                host_user_id,
+                property_id,
+                call_session_id,
+                urgency="high",
+                property_name=transfer_property.name if transfer_property else "your account",
+                reason=f"A guest is being transferred: {args.reason or 'asked for a person'}",
+                call_summary=None,
+                guest_phone=None,
+                dashboard_url=f"{settings.frontend_base_url}/dashboard/calls/{call_session_id}",
+            )
+        )
     await _record_transfer_for_follow_up(db, args, call_session_id, property_id, host_user_id, guest_profile_id)
 
     # _wait_and_trigger_handoff (already running as a background task for
@@ -1525,7 +1553,8 @@ async def handle_request_host_transfer(
     # once it observes this signal -- keep this tool's own returned string
     # short and non-contradictory, since the model will speak this FIRST,
     # then the deterministic phrase fires moments later.
-    return "Sure, connecting you to the host now. If they can't pick up, they'll follow up with you shortly."
+    who = "our team" if route.target == "sales" else "the host"
+    return f"Sure, connecting you to {who} now. If they can't pick up, they'll follow up with you shortly."
 
 
 async def _record_transfer_for_follow_up(

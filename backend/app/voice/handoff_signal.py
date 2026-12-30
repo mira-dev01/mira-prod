@@ -34,6 +34,17 @@ logger = logging.getLogger(__name__)
 HANDOFF_CHANNEL = "mira:handoff_requested"
 
 _handoff_events: dict[uuid.UUID, asyncio.Event] = {}
+# Calls being transferred to the sales team's number rather than the owner's, so the spoken line can say so.
+_to_sales: set[uuid.UUID] = set()
+
+
+def mark_sales_handoff(call_session_id: uuid.UUID) -> None:
+    if call_session_id in _handoff_events:
+        _to_sales.add(call_session_id)
+
+
+def is_sales_handoff(call_session_id: uuid.UUID) -> bool:
+    return call_session_id in _to_sales
 
 
 def register_call(call_session_id: uuid.UUID) -> None:
@@ -55,6 +66,7 @@ def unregister_call(call_session_id: uuid.UUID) -> None:
     call site); this None-safe pop remains as a defensive no-op for any
     future call path that doesn't register."""
     _handoff_events.pop(call_session_id, None)
+    _to_sales.discard(call_session_id)
 
 
 def request_handoff(call_session_id: uuid.UUID) -> bool:

@@ -224,6 +224,9 @@ class ConversationState:
     escalation_emergency: bool = False
     # A booking request is waiting for the guest's clear yes (app/voice/booking_readback.py); once confirmed and
     # saved, booking_sent asks the phrase guard to say so.
+    # What kind of call this is (app/services/call_context.py), set once before the first word.
+    call_context: Any = None
+    booking_followup_sent: bool = False
     booking_pending: bool = False
     booking_pending_turn: int = 0
     booking_sent: bool = False

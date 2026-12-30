@@ -53,3 +53,12 @@ def route_for_lead(host: User, property_: Property | None, temperature: str | No
     phones = tuple(dict.fromkeys(number for _, number in have))  # one alert per distinct number
     target = None if not have else ("both" if len(have) == 2 and len(phones) == 2 else have[0][0])
     return Route(target, phones[0] if phones else None, phones, wanted, fell_back)
+
+
+def route_emergency(host: User, property_: Property | None) -> Route:
+    """An emergency reaches the owner and the sales team whatever the lead's tier; a transfer dials the owner."""
+    owner = prefs_service.host_transfer_phone(host, property_)
+    sales = (prefs_service.get(host).sales_phone or "").strip() or None
+    phones = tuple(dict.fromkeys(number for number in (owner, sales) if number))
+    target = "both" if len(phones) == 2 else ("owner" if owner else "sales" if sales else None)
+    return Route(target, phones[0] if phones else None, phones, "both", not (owner and sales))

@@ -82,6 +82,9 @@ KB_MISS_LINE = "I don't have that detail on file, and I'd rather not guess."
 # spoken-line defaults, rather than in pipeline.py.
 DEFAULT_HOST_HANDOFF_PHRASE = "Hold on -- the host is available now. I'm passing the call to them."
 
+# Spoken instead when the call goes to the sales team's number, whatever the host's own line says.
+SALES_HANDOFF_PHRASE = "Hold on -- our team is available now. I'm passing the call to them."
+
 
 def resolve_host_handoff_phrase(host: User | None) -> str:
     """The line to speak at a live host handoff for `host`. Mirrors

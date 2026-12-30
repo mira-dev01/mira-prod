@@ -66,8 +66,15 @@ async def prepare(host, entry: dict) -> None:
         user = await db.get(type(host), host.id)
         setup = entry.get("setup", {})
         user.max_discount_percent_override = setup.get("max_discount_percent")
+        sales = setup.get("sales_phone")
+        user.notification_preferences = {"sales_phone": sales} if sales else {}
         if name := setup.get("returning_guest"):
             db.add(GuestProfile(phone=BROWSER_TEST_CALLER_NUMBER, host_id=host.id, name=name, call_count=2, total_stays=2))
+        if temperature := setup.get("lead_temperature"):  # an open inquiry, which the call picks up again
+            guest = GuestProfile(phone=BROWSER_TEST_CALLER_NUMBER, host_id=host.id, call_count=1)
+            db.add(guest)
+            await db.flush()
+            db.add(Lead(user_id=host.id, guest_profile_id=guest.id, lead_temperature=temperature))
         await db.commit()
 
 

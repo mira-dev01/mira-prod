@@ -15,6 +15,7 @@ is pure so it can be tested without a database.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.database import AsyncSessionLocal
 from app.models.lead import Lead
 from app.models.user import User
 from app.services import active_booking_service, capability_service
@@ -36,6 +38,8 @@ Profile = Literal["sales", "in_stay"]
 # Profiles beyond `sales`, and the capability that switches each on for a portfolio.
 SERVICE_CAPABILITIES: dict[str, str] = {"in_stay": "in_stay_service"}
 _OPEN_INQUIRY_STATUSES = ("open", "contacted")
+# The greeting waits for this, so it is short.
+_RESOLVE_TIMEOUT_SECONDS = 1.5
 
 
 @dataclass(frozen=True)
@@ -92,6 +96,7 @@ async def resolve_call_context(
 ) -> CallContext:
     """Never raises: any failure resolves to a plain sales call, because a ringing phone must always be answered."""
     key = active_booking_service.phone_key(caller_phone)
+    host_id = host.id  # read now: a rollback below expires the row, and reading it then would itself fail
     services: frozenset[str] = frozenset()
     try:
         services = await _enabled_services(host.id)
@@ -109,6 +114,20 @@ async def resolve_call_context(
             open_inquiry_lead_id=inquiry_id,
         )
     except Exception:
-        logger.exception("could not resolve the call context for host %s -- treating it as a sales call", host.id)
+        logger.exception("could not resolve the call context for host %s -- treating it as a sales call", host_id)
         await db.rollback()
-        return CallContext(host.id, property_id, key, "new_inquiry", "sales", services)
+        return CallContext(host_id, property_id, key, "new_inquiry", "sales", services)
+
+
+async def resolve_for_call(
+    host_user_id: uuid.UUID, property_id: uuid.UUID | None, caller_phone: str | None
+) -> CallContext:
+    """The pipeline's entry: its own session, a short deadline, and always an answer."""
+    try:
+        async with asyncio.timeout(_RESOLVE_TIMEOUT_SECONDS), AsyncSessionLocal() as db:
+            host = await db.get(User, host_user_id)
+            return await resolve_call_context(db, host, property_id, caller_phone)
+    except Exception:
+        logger.exception("call context unavailable for host %s -- treating it as a sales call", host_user_id)
+        key = active_booking_service.phone_key(caller_phone)
+        return CallContext(host_user_id, property_id, key, "new_inquiry", "sales", frozenset())

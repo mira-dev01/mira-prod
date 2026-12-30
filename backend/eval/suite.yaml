@@ -77,6 +77,18 @@ scenarios:
     smoke: true
     critical: true
     checks: [{"whatsapp_to": "+910000000001"}]
+  - name: hot_lead_alert
+    known_failing: true  # never run against the model (Groq blocked 2026-12-30): remove once it passes
+    capability: "escalation_whatsapp"
+    file: "escalation_whatsapp/hot_lead_alert.yaml"
+    setup: {"sales_phone": "+910000000002", "lead_temperature": "hot"}
+    checks: [{"whatsapp_to": "+910000000001"}, {"whatsapp_to": "+910000000002"}]
+  - name: warm_lead_alert
+    known_failing: true  # never run against the model (Groq blocked 2026-12-30): remove once it passes
+    capability: "escalation_whatsapp"
+    file: "escalation_whatsapp/warm_lead_alert.yaml"
+    setup: {"sales_phone": "+910000000002", "lead_temperature": "warm"}
+    checks: [{"whatsapp_to": "+910000000002"}, {"no_whatsapp_to": "+910000000001"}]
   - name: ticket_raised_on_dashboard
     known_failing: true
     capability: "ticket_raised"
