@@ -333,6 +333,7 @@ async def test_a_send_whatsapp_refuses_after_the_agent_said_sent_opens_a_ticket(
         return False
 
     monkeypatch.setattr(twilio_client, "send_whatsapp_best_effort", refused)
+    monkeypatch.setattr(escalation_failure, "_RETRY_DELAYS", (0, 0))
     await tool_handlers.handle_send_whatsapp(db_session, args, test_property.id, test_call_session.id)
     await _settle()
     (ticket,) = await _tickets(test_call_session.id)
@@ -352,6 +353,7 @@ async def test_photos_refused_by_whatsapp_after_the_agent_said_sent_open_a_ticke
         return False
 
     monkeypatch.setattr(twilio_client, "send_whatsapp_best_effort", refused)
+    monkeypatch.setattr(escalation_failure, "_RETRY_DELAYS", (0, 0))
     async with AsyncSessionLocal() as db:
         reply = await tool_handlers.handle_send_photos(
             db, SendPhotosArgs(property_id=str(test_property.id), guest_phone="+919876543210"),

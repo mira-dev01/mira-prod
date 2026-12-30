@@ -54,6 +54,7 @@ REASON_LABELS = {
     "quick_hangup": "Guest hung up right after Mira spoke",
     "slow_response": "Mira was slow to answer",
     "false_interruption": "Mira was cut off by noise or a stray word",
+    "whatsapp_failed": "A WhatsApp message could not be sent",
 }
 
 
@@ -165,6 +166,8 @@ def build_scorecard(
     )
 
     flags: list[dict] = []
+    if whatsapp_failed := (outcome or {}).get("whatsapp_failed"):
+        flags.append({"code": "whatsapp_failed", "detail": f"{whatsapp_failed} message(s)"})
     failed = (outcome or {}).get("escalation_failed")
     if failed:
         flags.append({"code": "escalation_failed", "detail": failed})
@@ -203,7 +206,7 @@ def build_scorecard(
 async def load_outcome(db: AsyncSession, call_session_id: uuid.UUID) -> dict:
     """What the call led to: a lead, a booking, an escalation. Fails soft: an unknown part is simply absent."""
     from app.models.booking import Booking
-    from app.models.call_quality_event import ESCALATION_FAILURE_RULE, CallQualityEvent
+    from app.models.call_quality_event import ESCALATION_FAILURE_RULE, WHATSAPP_FAILURE_RULE, CallQualityEvent
     from app.models.call_session import CallSession
     from app.services import lead_service
 
@@ -226,6 +229,13 @@ async def load_outcome(db: AsyncSession, call_session_id: uuid.UUID) -> dict:
     failed = [f"{f.get('failed_service')}: {f.get('error')}" for f in failures]
     if failed:
         outcome["escalation_failed"] = "; ".join(failed)
+    unsent = await db.scalars(
+        select(CallQualityEvent.id).where(
+            CallQualityEvent.call_session_id == call_session_id, CallQualityEvent.rule == WHATSAPP_FAILURE_RULE
+        )
+    )
+    if count := len(unsent.all()):
+        outcome["whatsapp_failed"] = count
     return outcome
 
 

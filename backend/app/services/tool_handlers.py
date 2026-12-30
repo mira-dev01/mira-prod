@@ -20,6 +20,7 @@ from app.config import settings
 from app.utils import background
 from app.integrations import email_client, twilio_client
 from app.integrations.email_templates import build_escalation_email_html, build_photos_email_html
+from app.models.call_quality_event import WHATSAPP_FAILURE_RULE, CallQualityEvent
 from app.models.call_session import CallSession
 from app.models.property import Property
 from app.models.user import User
@@ -150,7 +151,7 @@ async def _send_escalation_email(to_email: str, subject: str, body: str, html_bo
 
 async def _send_escalation_whatsapp(
     to_phone: str, urgency: str, property_name: str, reason: str, call_summary: str | None, guest_phone: str | None, dashboard_url: str
-) -> None:
+) -> bool:
     # Prefers the twilio/call-to-action Content Template (real "Go to
     # Dashboard" button, no raw URL, no link-preview card) when it's been
     # created -- see scripts/create_escalation_template.py. Falls back to
@@ -163,7 +164,7 @@ async def _send_escalation_whatsapp(
     # there is exactly one place that contract is implemented).
     emoji = _URGENCY_EMOJI.get(urgency, "⚪")
     if whatsapp_templates.ESCALATION_SID:
-        await twilio_client.send_whatsapp_template_best_effort(
+        return await twilio_client.send_whatsapp_template_best_effort(
             to_phone,
             whatsapp_templates.ESCALATION_SID,
             {
@@ -176,7 +177,7 @@ async def _send_escalation_whatsapp(
             },
         )
     else:
-        await twilio_client.send_whatsapp_best_effort(
+        return await twilio_client.send_whatsapp_best_effort(
             to_phone,
             _build_escalation_whatsapp_text(urgency, property_name, reason, call_summary, guest_phone, dashboard_url),
         )
@@ -834,17 +835,71 @@ async def _send_whatsapp_or_open_ticket(
     the business in the last 24 hours can only be reached that way. A template message is also followed up:
     Twilio accepting it is not the guest receiving it (an unapproved template, or a guest outside the window,
     fails afterwards), so its delivery is checked and the same ticket opens if WhatsApp refused it."""
-    try:
+    async def attempt():
         if template is not None and whatsapp_templates.TEMPLATES[template[0]].sid:
             sid = await whatsapp_templates.send(to_phone, template[0], template[1], fallback_text=body)
-            accepted = bool(sid) and await _whatsapp_was_delivered(sid)
-        else:  # no template set up for this message yet: free text, exactly as before templates existed
-            accepted = await twilio_client.send_whatsapp_best_effort(to_phone, body)
-        if accepted is False:
-            async with AsyncSessionLocal() as db:
-                await ticket_service.open_ticket(db, **ticket)
+            return bool(sid) and await _whatsapp_was_delivered(sid)
+        # no template set up for this message yet: free text, exactly as before templates existed
+        return await twilio_client.send_whatsapp_best_effort(to_phone, body)
+
+    if not await _sent_with_retries(attempt):
+        await _report_whatsapp_failure(**ticket)
+
+
+async def _sent_with_retries(attempt) -> bool:
+    """Up to three tries. Only False (or an error) is a failure; None is an unknown sender, not a refusal."""
+    for delay in (0, *escalation_failure._RETRY_DELAYS):
+        await asyncio.sleep(delay)
+        try:
+            if await attempt() is not False:
+                return True
+        except Exception:
+            logger.exception("WhatsApp send failed; trying again")
+    return False
+
+
+async def _report_whatsapp_failure(**ticket) -> None:
+    """A high-priority ticket, and an event the admin side counts. Never raises."""
+    ticket["urgency"] = "high"
+    try:
+        async with AsyncSessionLocal() as db:
+            await ticket_service.open_ticket(db, **ticket)
+            if ticket.get("call_session_id") is not None:
+                db.add(
+                    CallQualityEvent(
+                        call_session_id=ticket["call_session_id"],
+                        rule=WHATSAPP_FAILURE_RULE,
+                        severity="WARNING",
+                        confidence=1.0,
+                        turn_index=0,
+                        processing_time_ms=0.0,
+                        metadata_json={"kind": ticket.get("kind")},  # no phone number or message text
+                    )
+                )
+                await db.commit()
     except Exception:
-        logger.exception("WhatsApp send / ticket follow-up failed for %s", to_phone)
+        logger.exception("could not report a failed WhatsApp send")
+
+
+async def _alert_host_by_whatsapp(
+    to_phone: str,
+    host_user_id: uuid.UUID,
+    property_id: uuid.UUID | None,
+    call_session_id: uuid.UUID | None,
+    **message,
+) -> None:
+    async def attempt():
+        return await _send_escalation_whatsapp(to_phone, **message)
+
+    if not await _sent_with_retries(attempt):
+        await _report_whatsapp_failure(
+            kind="whatsapp",
+            summary=f"WhatsApp alert not sent: {message['reason']}",
+            detail=f"Mira could not alert the host on WhatsApp. Dashboard: {message['dashboard_url']}",
+            user_id=host_user_id,
+            property_id=property_id,
+            call_session_id=call_session_id,
+        )
 
 
 async def handle_send_whatsapp(
@@ -1304,8 +1359,11 @@ async def handle_escalate_to_host(
         host_phone = failure.host_phone
         if host_phone and settings.twilio_enabled:
             background.spawn(
-                _send_escalation_whatsapp(
+                _alert_host_by_whatsapp(
                     host_phone,
+                    host_user_id,
+                    property_uuid,
+                    call_session_id,
                     urgency=args.urgency,
                     property_name=subject_line,
                     reason=args.reason,

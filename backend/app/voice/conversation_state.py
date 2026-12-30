@@ -222,6 +222,11 @@ class ConversationState:
     escalation_failed: bool = False
     # An emergency was raised and the guest has not been answered yet (escalation_phrase_guard says the line).
     escalation_emergency: bool = False
+    # A booking request is waiting for the guest's clear yes (app/voice/booking_readback.py); once confirmed and
+    # saved, booking_sent asks the phrase guard to say so.
+    booking_pending: bool = False
+    booking_pending_turn: int = 0
+    booking_sent: bool = False
 
     # Owned end-to-end by Phase 5 (closing lifecycle) -- declared here so
     # this dataclass ships its complete shape once. "farewell_pending" is

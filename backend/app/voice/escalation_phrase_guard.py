@@ -97,6 +97,9 @@ class EscalationPhraseGuardProcessor(FrameProcessor):
         self._heard = []
         escalated = self._state is not None and self._state.escalated
         busy = bool(self._in_flight) or (self._raising is not None and not self._raising.done())
+        state = self._state
+        if state is not None and state.booking_pending:  # only until the guest has answered the read-back
+            busy = busy or state.turn_index <= state.booking_pending_turn + 1
         if self._on_unbacked_claim is None or self._recorded or escalated or busy or not _CLAIM.search(text):
             return
         logger.warning("EscalationPhraseGuardProcessor: the reply claimed the host was told; raising the ticket")
@@ -124,7 +127,12 @@ class EscalationPhraseGuardProcessor(FrameProcessor):
 
         if isinstance(frame, FunctionCallsStartedFrame):
             self._in_flight |= {fc.tool_call_id for fc in frame.function_calls if fc.function_name in _RECORDING_TOOLS}
-            if any(fc.function_name == "escalate_to_host" for fc in frame.function_calls):
+            # A booking request may be refused for its read-back, which the guest has to hear: it arms through
+            # the call state instead, once confirmed and saved.
+            if any(
+                fc.function_name == "escalate_to_host" and fc.arguments.get("is_booking_request") not in (True, "true")
+                for fc in frame.function_calls
+            ):
                 # Stays armed across a tool-call-only cycle with no text of
                 # its own (this frame's own cycle) -- only a cycle that
                 # actually contains text disarms it, in the block below.
@@ -135,7 +143,8 @@ class EscalationPhraseGuardProcessor(FrameProcessor):
         # A failed ticket arms the guard by itself: the reply that reports the tool result must be the failure line.
         failed = self._state is not None and self._state.escalation_failed
         emergency = self._state is not None and self._state.escalation_emergency
-        arms_itself = (failed or emergency) and isinstance(frame, LLMFullResponseStartFrame)
+        sent = self._state is not None and self._state.booking_sent
+        arms_itself = (failed or emergency or sent) and isinstance(frame, LLMFullResponseStartFrame)
         if not self._armed and not self._buffering and not arms_itself:
             await self.push_frame(frame, direction)
             return
@@ -167,6 +176,8 @@ class EscalationPhraseGuardProcessor(FrameProcessor):
                 "escalate_to_host with the fixed safe line"
             )
             self._armed = False
+            if sent:
+                self._state.booking_sent = False
             await self.push_frame(LLMFullResponseStartFrame())
             line = FAILED_REPLACEMENT_TEXT if failed else SAFE_REPLACEMENT_TEXT
             if emergency:  # never claims anyone was told when the ticket failed

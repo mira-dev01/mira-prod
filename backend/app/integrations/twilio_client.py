@@ -220,7 +220,7 @@ async def send_whatsapp_template(
 
 async def send_whatsapp_template_best_effort(
     to_phone: str, content_sid: str, content_variables: dict[str, str], timeout: float = 15.0
-) -> None:
+) -> bool:
     """Fire-and-forget wrapper around send_whatsapp_template -- same
     "log skip/failure, never raise" contract send_whatsapp_best_effort
     gives plain-text sends, for a template send fired from a detached
@@ -230,8 +230,11 @@ async def send_whatsapp_template_best_effort(
         result = await send_whatsapp_template(to_phone, content_sid, content_variables, timeout=timeout)
         if result.get("status") == "skipped":
             logger.info("WhatsApp template to %s skipped: %s", to_phone, result.get("reason"))
+            return False
+        return True
     except TwilioError:
         logger.exception("Failed to send WhatsApp template to %s", to_phone)
+        return False
 
 
 async def create_call_to_action_template(

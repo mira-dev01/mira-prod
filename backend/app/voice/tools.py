@@ -271,7 +271,9 @@ def build_voice_tools(
             state.readback, state.quoted_price, state.turn_index, guest_texts[0] if guest_texts else None
         )
         if decision.allowed:
+            state.booking_pending = False
             return False
+        state.booking_pending, state.booking_pending_turn = True, state.turn_index
         if decision.sentence is not None and property_recommendation_guard is not None:
             # The next reply must say the readback exactly (checked in property_recommendation_guard).
             property_recommendation_guard.record_tool_result(
@@ -800,6 +802,49 @@ def build_voice_tools(
                 await _tag_warm_followup(db, [o["name"] for o in state.named_recommendations() if o.get("name")])
         await params.result_callback(result)
 
+    async def _note_unconfirmed_booking(params: FunctionCallParams, reason: str, guest_phone: str | None) -> None:
+        """A low-intent ticket, and no alert or claim to the guest. A later yes merges into it and alerts."""
+        guest_texts = _recent_guest_texts(params, limit=50)
+        phone = guest_phone or caller_number
+        saved = None
+        try:
+            async with escalation_lock, AsyncSessionLocal() as db:
+                room = await _room_under_discussion(db, guest_texts)
+                summary = escalation_summary.build(
+                    num_guests=state.slots.get("num_guests"),
+                    check_in=_parse_iso_date(state.slots.get("check_in")),
+                    check_out=_parse_iso_date(state.slots.get("check_out")),
+                    nights=state.slots.get("nights"),
+                    room_name=(room.spoken_name or room.display_name or room.name) if room is not None else None,
+                    guest_texts=guest_texts,
+                )
+                saved = await tool_handlers._open_ticket_with_retries(
+                    db,
+                    kind="escalation",
+                    summary=f"Booking requested, not yet confirmed by the guest: {reason}",
+                    detail="\n".join(filter(None, [summary, f"Guest: {phone}" if phone else None])),
+                    urgency="low",
+                    user_id=host_user_id,
+                    property_id=room.id if room is not None else None,
+                    call_session_id=call_session_id,
+                    merge=True,
+                )
+        except Exception:
+            logger.exception("could not ticket an unconfirmed booking, call_session_id={}", call_session_id)
+        if saved is None:  # someone must still hear of it; the guest was promised nothing, so is told nothing
+            escalation_failure.raise_failure(
+                escalation_failure.Failure(
+                    host_user_id=host_user_id,
+                    call_session_id=call_session_id,
+                    property_name=None,
+                    reason=f"Booking requested, not yet confirmed: {reason}",
+                    urgency="low",
+                    service="ticket",
+                    error="the unconfirmed booking ticket was not saved",
+                    guest_phone=phone,
+                )
+            )
+
     async def _room_under_discussion(db, guest_texts: list[str]) -> Property | None:
         """The room the guest last named, else the one last discussed, else the call's own. This host's only."""
         rooms = (await db.scalars(select(Property).where(Property.user_id == host_user_id))).all()
@@ -841,11 +886,15 @@ def build_voice_tools(
         # The model sends null for a flag it has no view on; Groq rejects the whole call unless the schema allows it.
         is_booking_request = bool(is_booking_request)
         if is_booking_request and await _readback_blocks(params):
+            # The sales team follows this up even if the guest never says yes.
+            await asyncio.shield(background.spawn(_note_unconfirmed_booking(params, reason, guest_phone)))
             return
         guest_texts = _recent_guest_texts(params, limit=50)
         mira_texts = _recent_guest_texts(params, limit=100, role="assistant")
         reason = escalation_summary.drop_unheard(reason, mira_texts, guest_texts) or escalation_summary.DEFAULT_REASON
         call_summary = escalation_summary.drop_unheard(call_summary, mira_texts, guest_texts) or None
+        if is_booking_request:  # added after the filter above: the server knows the guest said yes
+            reason = f"Confirmed by the guest: {reason}"
         if emergency.is_emergency(reason, *guest_texts[:2]):
             urgency = "emergency"
         async def write():
@@ -890,6 +939,7 @@ def build_voice_tools(
                     result = _escalation_crashed(exc, reason, urgency, guest_phone or caller_number, call_summary, property_id)
                 _note_escalation_failure(result)
             state.escalation_emergency = urgency == "emergency"  # only now is it true to say anyone was told
+            state.booking_sent = bool(is_booking_request) and not isinstance(result, ToolOutcome)
             return result
 
         # Shielded: a guest talking over Mira cancels the tool call, and must not cancel the ticket with it.

@@ -22,6 +22,8 @@ CALL_SCORECARD_RULE = "call_scorecard"
 # must never reach a host-facing analytics query.
 # An escalation ticket that could not be raised (app/services/escalation_failure.py).
 ESCALATION_FAILURE_RULE = "escalation_failure"
+# A WhatsApp Mira tried to send during a call that still failed after retries (platform health, admin side).
+WHATSAPP_FAILURE_RULE = "whatsapp_failure"
 PROPERTY_ACCESS_DENIED_RULE = "property_access_denied"
 PROPERTY_SCOPE_LEAK_RULE = "property_scope_leak"
 INTERNAL_TELEMETRY_RULES = frozenset(
@@ -30,6 +32,7 @@ INTERNAL_TELEMETRY_RULES = frozenset(
         CALL_METRICS_RULE,
         CALL_SCORECARD_RULE,
         ESCALATION_FAILURE_RULE,
+        WHATSAPP_FAILURE_RULE,
         PROPERTY_ACCESS_DENIED_RULE,
         PROPERTY_SCOPE_LEAK_RULE,
     }
