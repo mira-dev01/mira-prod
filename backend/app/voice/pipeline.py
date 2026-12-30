@@ -62,7 +62,7 @@ from app.prompts.system_prompt import (
 )
 from app.schemas.call_classification import QUALIFIED_CALL_TYPES, ClassificationResult
 from app.utils import background as _background
-from app.services import call_context
+from app.services import call_context, inquiry_memory
 from app.services import tool_handlers
 from app.services import (
     transcript_markers,
@@ -1617,6 +1617,9 @@ async def _run_pipeline_inner(
     conversation_state.call_context = await call_context.resolve_for_call(
         host_user_id, property_id, caller_number, call_session_id
     )
+    memory = await inquiry_memory.load(host_user_id, guest_profile_id)
+    memory.fill_slots(conversation_state)
+    system_prompt += memory.prompt_block()
     # Response output architecture redesign: the analytics-only home for
     # validator output (StyleComplianceMonitor, ResponseShapeValidatorProcessor
     # on a shape violation) -- constructed fresh per call, same lifetime as
@@ -2374,7 +2377,8 @@ async def _run_pipeline_inner(
                 try:
                     async with AsyncSessionLocal() as guest_memory_db:
                         await guest_memory_service.update_guest_memory_from_call(
-                            guest_memory_db, call_session_id, guest_profile_id, property_id, property_name
+                            guest_memory_db, call_session_id, guest_profile_id, property_id, property_name,
+                            quote=conversation_state.quoted_price,
                         )
                 except Exception:
                     logger.exception("Guest memory update failed for call_session_id=%s", call_session_id)

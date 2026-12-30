@@ -33,6 +33,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services import guest_facts
+from app.utils.dates import today_ist
 from app.config import settings
 from app.integrations import twilio_client
 from app.models.guest_profile import GuestProfile
@@ -198,6 +200,7 @@ async def _handle_inbound_reply(db: AsyncSession, whatsapp_from: str, body: str)
         logger.info("Inbound WhatsApp reply from %s has no matching recovery lead; ignoring", phone)
         return
 
+    await _remember_script(db, lead, body)
     choice = _parse_menu_choice(body)
     property_ = await _resolve_property(db, lead)
 
@@ -214,6 +217,15 @@ async def _handle_inbound_reply(db: AsyncSession, whatsapp_from: str, body: str)
         # notify the host and let them reply personally -- see module
         # docstring on why no AI auto-response exists here.
         await _notify_host_of_reply(db, lead, phone, body, choice, property_)
+
+
+async def _remember_script(db: AsyncSession, lead: Lead, body: str) -> None:
+    """How this guest writes, for the messages Mira sends them later."""
+    guest = await db.get(GuestProfile, lead.guest_profile_id) if lead.guest_profile_id else None
+    fact = guest_facts.script_fact(body, today_ist())
+    if guest is not None and fact:
+        guest.facts = guest_facts.merge_facts(guest.facts, fact, today_ist())
+        await db.commit()
 
 
 _NO_PROPERTY_TEXT = "Sorry, I couldn't find which property you're asking about -- could you tell us the name?"

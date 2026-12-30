@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.models.call_session import CallSession
 from app.models.lead import Lead
 from app.models.guest_profile import GuestProfile
 from app.services import guest_facts
@@ -50,6 +51,7 @@ async def update_guest_memory_from_call(
     guest_profile_id: uuid.UUID | None,
     property_id: uuid.UUID | None,
     property_name: str | None,
+    quote: dict | None = None,
 ) -> None:
     """property_id/property_name come from the pipeline's own closure state
     (the property this call was actually about), not re-derived from
@@ -61,7 +63,10 @@ async def update_guest_memory_from_call(
     if call_session_id is None or guest_profile_id is None:
         return
 
-    lead = await db.scalar(select(Lead).where(Lead.call_session_id == call_session_id))
+    # By the call's own link first: a returning guest's lead began on an earlier call.
+    lead = await db.scalar(
+        select(Lead).join(CallSession, CallSession.lead_id == Lead.id).where(CallSession.id == call_session_id)
+    ) or await db.scalar(select(Lead).where(Lead.call_session_id == call_session_id))
     if lead is None:
         # Lead was never created, or was deleted by delete_if_empty for
         # having no data -- nothing meaningful happened this call.
@@ -92,13 +97,15 @@ async def update_guest_memory_from_call(
         guest.name = lead.guest_name
 
     if settings.relationship_warmth_enabled:
-        guest.facts = guest_facts.merge_facts(guest.facts, guest_facts.extract_facts(lead, today_ist()), today_ist())
+        found = {**guest_facts.extract_facts(lead, today_ist()), **guest_facts.quote_fact(quote, today_ist())}
+        guest.facts = guest_facts.merge_facts(guest.facts, found, today_ist())
     guest.call_count = (guest.call_count or 0) + 1
     guest.total_stays = guest.call_count  # deprecated mirror of call_count, see GuestProfile.total_stays
     guest.last_call_at = lead.updated_at
     set_last_property(guest, property_id)
 
-    if lead.conversation_summary:
+    previous = (guest.conversation_summaries or [{}])[-1].get("summary")
+    if lead.conversation_summary and lead.conversation_summary != previous:  # a reused lead may bring the old one
         entry = {
             "call_session_id": str(call_session_id),
             "property_id": str(property_id) if property_id else None,

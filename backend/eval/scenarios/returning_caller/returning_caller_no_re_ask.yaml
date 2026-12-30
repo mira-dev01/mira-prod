@@ -1,0 +1,12 @@
+name: returning_caller_no_re_ask
+user:
+  modality: text
+judge:
+  modality: text
+  eval:
+    factory: eval.judge_llm.make_judge_llm
+turns:
+  - user: "Hi, I called earlier about the stay. Is it still available?"
+    expect:
+      - event: llm_response
+        eval: "Answers about the stay without asking for the dates, the number of guests or the area again."

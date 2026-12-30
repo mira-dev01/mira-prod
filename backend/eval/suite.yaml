@@ -132,6 +132,11 @@ scenarios:
     file: "returning_caller/returning_caller_name.yaml"
     smoke: true
     setup: {"returning_guest": "Priya"}
+  - name: returning_caller_no_re_ask
+    known_failing: true  # never run against the model (Groq blocked 2026-12-30): remove once it passes
+    capability: "returning_caller"
+    file: "returning_caller/returning_caller_no_re_ask.yaml"
+    setup: {"open_inquiry": true}
   - name: facts_not_reasked_in_call
     capability: "returning_caller"
     file: "returning_caller/facts_not_reasked_in_call.yaml"

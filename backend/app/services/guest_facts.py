@@ -13,6 +13,7 @@ import re
 from datetime import date
 
 from app.models.lead import Lead
+from app.voice.language_heuristics import devanagari_ratio
 
 MAX_FACT_CHARS = 120
 RECALL_WINDOW_MONTHS = 12
@@ -31,7 +32,7 @@ _SENSITIVE = re.compile(
     r"cancer|chemo|surger|hospital|illness|ill\b|sick|diseas|diagnos|depress|anxiety|therap|rehab|addict|"
     r"pregnan|miscarr|medic|treatment|disab|bimar|dawai|"  # health
     r"loan|debt|bankrupt|\bemi\b|broke\b|afford|salary|jobless|unemploy|fired|layoff|naukri|karz|qarz|udhaar|"  # money
-    r"lawyer|court|police|arrest|lawsuit|fir\b|jail|legal|sue\b"  # legal
+    r"lawyer|court(?!yard)|police|arrest|lawsuit|fir\b|jail|legal|sue\b"  # legal
     r")",
     re.IGNORECASE,
 )
@@ -77,14 +78,50 @@ def extract_facts(lead: Lead, today: date) -> dict[str, dict]:
     }
 
 
+# Kept beside the facts but never "recalled" as one: the last price quoted, and how the guest writes on WhatsApp.
+_MEMORY_KINDS = ("last_quote", "whatsapp_script")
+
+
+def is_sensitive(text: str) -> bool:
+    return bool(_SENSITIVE.search(text))
+
+
+def quote_fact(quote: dict | None, today: date) -> dict[str, dict]:
+    if not quote or not quote.get("total"):
+        return {}
+    text = f"Rs {quote['total']:.0f} total"
+    if quote.get("is_estimate"):
+        text += " (estimate)"
+    if quote.get("num_guests"):
+        text += f", {quote['num_guests']} guests"
+    if quote.get("check_in"):
+        text += f", {quote['check_in']} to {quote.get('check_out')}"
+    text += f", quoted {today.isoformat()}, for {quote['property_name']}"
+    return {"last_quote": {"text": " ".join(text.split())[:240], "month": _month_key(today)}}
+
+
+def stored_quote(facts: dict | None, today: date) -> str | None:
+    return merge_facts(facts, {}, today).get("last_quote", {}).get("text")
+
+
+def script_fact(message: str, today: date) -> dict[str, dict]:
+    ratio, letters = devanagari_ratio(message)
+    if not letters:
+        return {}
+    return {"whatsapp_script": {"text": "devanagari" if ratio > 0.3 else "roman", "month": _month_key(today)}}
+
+
 def merge_facts(existing: dict | None, new: dict[str, dict], today: date) -> dict[str, dict]:
     """The profile's facts after this call: newest wins per kind, anything older than the recall window or
     malformed is dropped (so a stale or hand-edited row can never feed the prompt)."""
     merged: dict[str, dict] = {}
     for kind, fact in {**(existing or {}), **new}.items():
-        if kind not in KINDS or not isinstance(fact, dict):
+        if kind not in (*KINDS, *_MEMORY_KINDS) or not isinstance(fact, dict):
             continue
-        text, age = _clean(fact.get("text")), _months_between(str(fact.get("month")), today)
+        # The quote is written by this module from the server's own figures, so a property's name cannot trip the
+        # filters meant for what a guest said.
+        text = fact.get("text") if kind == "last_quote" else _clean(fact.get("text"))
+        age = _months_between(str(fact.get("month")), today)
         if text and age is not None and age <= RECALL_WINDOW_MONTHS:
             merged[kind] = {"text": text, "month": fact["month"]}
     return merged
@@ -95,4 +132,4 @@ def recallable_facts(facts: dict | None, today: date) -> list[tuple[str, str]]:
     the trip's purpose, then area, then party size). Re-validated here, not trusted from storage."""
     order = {kind: index for index, kind in enumerate(("occasion", "trip_purpose", "area", "group_size"))}
     kept = merge_facts(facts, {}, today)
-    return [(kind, kept[kind]["text"]) for kind in sorted(kept, key=order.get)][:MAX_RECALLED_FACTS]
+    return [(kind, kept[kind]["text"]) for kind in sorted(set(kept) & set(order), key=order.get)][:MAX_RECALLED_FACTS]

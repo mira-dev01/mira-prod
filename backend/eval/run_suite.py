@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import tempfile
+from datetime import date, timedelta
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -75,6 +76,13 @@ async def prepare(host, entry: dict) -> None:
             db.add(guest)
             await db.flush()
             db.add(Lead(user_id=host.id, guest_profile_id=guest.id, lead_temperature=temperature))
+        if setup.get("open_inquiry"):
+            guest = GuestProfile(phone=BROWSER_TEST_CALLER_NUMBER, host_id=host.id, call_count=1)
+            db.add(guest)
+            await db.flush()
+            start = date.today() + timedelta(days=40)
+            db.add(Lead(user_id=host.id, guest_profile_id=guest.id, check_in=start, check_out=start + timedelta(days=2),
+                        num_guests=4, preferred_location="Assagao"))
         await db.commit()
 
 
