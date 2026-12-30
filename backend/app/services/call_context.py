@@ -120,13 +120,21 @@ async def resolve_call_context(
 
 
 async def resolve_for_call(
-    host_user_id: uuid.UUID, property_id: uuid.UUID | None, caller_phone: str | None
+    host_user_id: uuid.UUID,
+    property_id: uuid.UUID | None,
+    caller_phone: str | None,
+    call_session_id: uuid.UUID | None = None,
 ) -> CallContext:
     """The pipeline's entry: its own session, a short deadline, and always an answer."""
     try:
         async with asyncio.timeout(_RESOLVE_TIMEOUT_SECONDS), AsyncSessionLocal() as db:
             host = await db.get(User, host_user_id)
-            return await resolve_call_context(db, host, property_id, caller_phone)
+            context = await resolve_call_context(db, host, property_id, caller_phone)
+            logger.info(
+                "call_context call_session_id=%s call_type=%s profile=%s",
+                call_session_id, context.call_type, context.profile,
+            )
+            return context
     except Exception:
         logger.exception("call context unavailable for host %s -- treating it as a sales call", host_user_id)
         key = active_booking_service.phone_key(caller_phone)

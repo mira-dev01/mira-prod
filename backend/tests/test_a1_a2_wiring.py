@@ -189,3 +189,9 @@ async def test_a_lookup_that_hangs_does_not_hold_up_the_greeting(monkeypatch, te
     monkeypatch.setattr(call_context, "_RESOLVE_TIMEOUT_SECONDS", 0.05)
     context = await call_context.resolve_for_call(test_user.id, None, "+919876543210")
     assert context.call_type == "new_inquiry"
+
+
+async def test_the_call_type_is_logged(test_user, test_call_session, caplog):
+    with caplog.at_level("INFO", logger="app.services.call_context"):
+        await call_context.resolve_for_call(test_user.id, None, "+919876543210", test_call_session.id)
+    assert f"call_context call_session_id={test_call_session.id} call_type=new_inquiry profile=sales" in caplog.messages

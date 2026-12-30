@@ -1614,12 +1614,8 @@ async def _run_pipeline_inner(
         selected_property_name=property_name,
     )
     # Decided once, before the first word. A lookup that fails or is slow leaves an ordinary sales call.
-    conversation_state.call_context = await call_context.resolve_for_call(host_user_id, property_id, caller_number)
-    logger.info(
-        "call_context call_session_id={} call_type={} profile={}",
-        call_session_id,
-        conversation_state.call_context.call_type,
-        conversation_state.call_context.profile,
+    conversation_state.call_context = await call_context.resolve_for_call(
+        host_user_id, property_id, caller_number, call_session_id
     )
     # Response output architecture redesign: the analytics-only home for
     # validator output (StyleComplianceMonitor, ResponseShapeValidatorProcessor
