@@ -42,6 +42,8 @@ from loguru import logger
 
 from pipecat.frames.frames import (
     Frame,
+    FunctionCallCancelFrame,
+    FunctionCallResultFrame,
     FunctionCallsStartedFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
@@ -85,6 +87,8 @@ class EscalationPhraseGuardProcessor(FrameProcessor):
         self._buffer: list[str] = []
         self._on_unbacked_claim = on_unbacked_claim  # async (claim: str) -> None
         self._recorded = False
+        self._in_flight: set[str] = set()  # recording tools running now
+        self._raising = None
         self._heard: list[str] = []
 
     def _check_claim(self) -> None:
@@ -92,11 +96,11 @@ class EscalationPhraseGuardProcessor(FrameProcessor):
         text = "".join(self._heard)
         self._heard = []
         escalated = self._state is not None and self._state.escalated
-        if self._on_unbacked_claim is None or self._recorded or escalated or not _CLAIM.search(text):
+        busy = bool(self._in_flight) or (self._raising is not None and not self._raising.done())
+        if self._on_unbacked_claim is None or self._recorded or escalated or busy or not _CLAIM.search(text):
             return
         logger.warning("EscalationPhraseGuardProcessor: the reply claimed the host was told; raising the ticket")
-        self._recorded = True
-        background.spawn(self._on_unbacked_claim(text))
+        self._raising = background.spawn(self._on_unbacked_claim(text))
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -108,14 +112,18 @@ class EscalationPhraseGuardProcessor(FrameProcessor):
         elif isinstance(frame, LLMFullResponseEndFrame):
             self._check_claim()
 
-        if isinstance(frame, FunctionCallsStartedFrame):
-            if any(fc.function_name in _RECORDING_TOOLS for fc in frame.function_calls):
+        if isinstance(frame, (FunctionCallResultFrame, FunctionCallCancelFrame)) and frame.tool_call_id in self._in_flight:
+            self._in_flight.discard(frame.tool_call_id)
+            # Escalations mark the call state themselves once saved; photo sends only report a result.
+            if isinstance(frame, FunctionCallResultFrame) and frame.function_name.startswith("send_"):
                 self._recorded = True
-            if self._state is not None and any(
-                fc.function_name == "escalate_to_host" and fc.arguments.get("urgency") == "emergency"
-                for fc in frame.function_calls
-            ):
-                self._state.escalation_emergency = True
+            # Interrupted before it finished: nothing is saved yet, so the next reply must not say it is.
+            # (The write carries on, and the call state arms the line again if it fails or is an emergency.)
+            if isinstance(frame, FunctionCallCancelFrame) and frame.function_name == "escalate_to_host":
+                self._armed = False
+
+        if isinstance(frame, FunctionCallsStartedFrame):
+            self._in_flight |= {fc.tool_call_id for fc in frame.function_calls if fc.function_name in _RECORDING_TOOLS}
             if any(fc.function_name == "escalate_to_host" for fc in frame.function_calls):
                 # Stays armed across a tool-call-only cycle with no text of
                 # its own (this frame's own cycle) -- only a cycle that

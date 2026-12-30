@@ -387,7 +387,9 @@ class _ReplyGap:
 
     async def on_total_failure(self) -> None:
         try:
-            await self._service.push_frame(TTSSpeakFrame(_LLM_TOTAL_FAILURE_TEXT, append_to_context=False))
+            line = _LLM_FAILURE_LINE_HI if self._service.speaking_hindi() else _LLM_TOTAL_FAILURE_TEXT
+            await self._service.push_frame(TTSSpeakFrame(line, append_to_context=False))
+            self._service._apologised = True
             logger.warning("llm_total_failure_apology_spoken")
         except Exception:
             logger.exception("Could not speak the LLM total-failure line")
@@ -424,17 +426,24 @@ class _FallbackGroqLLMService(GroqLLMService):
         self._release_nudges = None
         self._next_failover_filler_index = 0
         self._spoken_language = None
+        self._apologised = False
+
+    def speaking_hindi(self) -> bool:
+        language = str(self._spoken_language() or "") if self._spoken_language else ""
+        return language.lower().startswith("hi")
 
     def set_spoken_language_provider(self, provider) -> None:
         self._spoken_language = provider
 
     async def _process_context(self, context):
+        self._apologised = False
         try:
             await super()._process_context(context)
         except Exception:
-            language = str(self._spoken_language() or "") if self._spoken_language else ""
-            line = _LLM_FAILURE_LINE_HI if language.lower().startswith("hi") else _LLM_FAILURE_LINE
-            await self.push_frame(LLMTextFrame(line))
+            # A failure before any reply has already been apologised for (_ReplyGap); this covers one mid-reply.
+            if not self._apologised:
+                line = _LLM_FAILURE_LINE_HI if self.speaking_hindi() else _LLM_FAILURE_LINE
+                await self.push_frame(LLMTextFrame(line))
             raise
 
     def set_reply_gap_hooks(self, *, hold_nudges, release_nudges) -> None:

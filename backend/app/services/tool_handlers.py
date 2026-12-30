@@ -1127,11 +1127,12 @@ async def raise_claimed_ticket(
         urgency="medium",
         guest_phone=guest_phone,
     )
-    state.mark_escalated()
     async with AsyncSessionLocal() as db:
         result = await handle_escalate_to_host(db, args, call_session_id, host_user_id, guest_profile_id)
     if isinstance(result, ToolOutcome):
         state.escalation_failed = True  # the guard says so on the next reply
+    else:
+        state.mark_escalated()
 
 
 async def handle_escalate_to_host(

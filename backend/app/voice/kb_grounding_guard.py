@@ -288,11 +288,52 @@ _BILLABLE_RE = re.compile(
 )
 
 
-def _describes_the_room(text: str, mention: money_text.MoneyMention, corpus: "SupportCorpus") -> bool:
-    """True for "the room includes two king-size beds": no billable thing is named, and what follows is on file."""
-    if mention.text.lower() not in ("includes", "included") or _BILLABLE_RE.search(text):
+# The only things the exemption covers: what a room itself has. Timings and services are never in this list.
+_ROOM_FEATURES = tuple(
+    re.compile(rf"\b(?:{names})\b", re.IGNORECASE)
+    for names in (
+        r"air[- ]?condition(?:ing|er|ed)?|ac", r"heating|heaters?", r"television|tv", r"balcon(?:y|ies)",
+        r"bedrooms?", r"beds?|sofa[- ]cum[- ]bed", r"sofas?", r"living (?:area|room)", r"dining (?:area|table)",
+        r"kitchen(?:ette)?", r"bathrooms?|washrooms?", r"bathtubs?", r"wardrobes?", r"terraces?", r"fireplaces?",
+        r"refrigerator|fridge", r"microwave", r"wi-?fi",
+    )
+)  # fmt: skip
+_LIST_SPLIT_RE = re.compile(r",|\band\b|\baur\b|और")
+# What may sit beside a feature in a listed item. Anything else ("early check-in", "towels") makes it a claim.
+_FEATURE_FILLER = frozenset(
+    "a an the its also is are two three four one king queen double single twin size sized private attached separate "
+    "spacious large small cosy cozy own with room".split()
+)
+# A closing remark on who the room suits, which is not one of the things included. Only at the very end, and only
+# these words, so nothing can be listed after it.
+_SUITS = r"(?:famil(?:y|ies)|couples?|groups?|friends|kids|children|guests|relaxing|work)"
+_SUITS_TAIL_RE = re.compile(
+    rf",\s*(?:which (?:is|makes it) )?(?:perfect|ideal|great|lovely|good) for (?:a )?{_SUITS}"
+    rf"(?:(?: and | with ){_SUITS})?\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _only_a_feature(item: str, supporting: str) -> bool:
+    """The item names a room feature that is on file, and nothing else but words describing it."""
+    found = [feature for feature in _ROOM_FEATURES if feature.search(item)]
+    if not found or not all(feature.search(supporting) for feature in found):
         return False
-    return bool(mention.subject) and set(mention.subject) <= corpus.supporting_words
+    for feature in found:
+        item = feature.sub(" ", item)
+    return set(re.findall(r"\w+", item.lower())) <= _FEATURE_FILLER
+
+
+def _describes_the_room(text: str, mention: money_text.MoneyMention, corpus: "SupportCorpus") -> bool:
+    """True for "the room includes two king-size beds": no billable thing is named, and every item listed is a
+    room feature that is on file."""
+    word = mention.text.lower()
+    if word not in ("includes", "included") or _BILLABLE_RE.search(text):
+        return False
+    listed = text[mention.start + len(word) :] if word == "includes" else text[: mention.start]
+    listed = _SUITS_TAIL_RE.sub("", listed)
+    items = [item for item in _LIST_SPLIT_RE.split(listed) if re.search(r"\w", item)]
+    return bool(items) and all(_only_a_feature(item, corpus.supporting_text) for item in items)
 
 
 @dataclass(frozen=True)
@@ -414,7 +455,7 @@ class SupportCorpus:
         self._topics = extract_topics(supporting)  # the guest asking about a topic doesn't make it true
         self._offerable = extract_topics(supporting + " \n" + " \n".join(self._portfolio))
         self._words = set(re.findall(r"[a-z]{3,}", everything.lower()))
-        self._supporting_words = set(re.findall(r"[a-z]{3,}", supporting.lower()))
+        self._supporting_text = supporting
         self._dirty = False
 
     @property
@@ -452,11 +493,11 @@ class SupportCorpus:
         return self._offerable
 
     @property
-    def supporting_words(self) -> set[str]:
-        """Words from facts and tool results only -- never from the guest."""
+    def supporting_text(self) -> str:
+        """Facts and tool results only -- never what the guest said."""
         if self._dirty:
             self._rebuild()
-        return self._supporting_words
+        return self._supporting_text
 
     @property
     def words(self) -> set[str]:

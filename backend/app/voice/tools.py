@@ -83,6 +83,7 @@ from app.services.property.pitch_formatter import (
     recommendation_failed_result,
     render_recommendation_text,
 )
+from app.utils import background
 from app.utils.dates import today_ist
 from app.voice import booking_readback, collect_gate, escalation_summary
 from app.voice.conversation_state import ConversationState
@@ -847,46 +848,52 @@ def build_voice_tools(
         call_summary = escalation_summary.drop_unheard(call_summary, mira_texts, guest_texts) or None
         if emergency.is_emergency(reason, *guest_texts[:2]):
             urgency = "emergency"
-        state.escalation_emergency = urgency == "emergency"
-        async with escalation_lock, AsyncSessionLocal() as db:
-            try:
-                if property_id:
-                    room = await tool_handlers._get_property(db, property_id, host_user_id)
-                else:
-                    room = await _room_under_discussion(db, guest_texts)
-                    property_id = str(room.id) if room is not None else None
-                built_summary = None
-                if call_summary is None:
-                    built_summary = escalation_summary.build(
-                        num_guests=state.slots.get("num_guests"),
-                        check_in=_parse_iso_date(state.slots.get("check_in")),
-                        check_out=_parse_iso_date(state.slots.get("check_out")),
-                        nights=state.slots.get("nights"),
-                        room_name=(room.spoken_name or room.display_name or room.name) if room is not None else None,
-                        guest_texts=guest_texts,
+        async def write():
+            nonlocal property_id
+            async with escalation_lock, AsyncSessionLocal() as db:
+                try:
+                    if property_id:
+                        room = await tool_handlers._get_property(db, property_id, host_user_id)
+                    else:
+                        room = await _room_under_discussion(db, guest_texts)
+                        property_id = str(room.id) if room is not None else None
+                    built_summary = None
+                    if call_summary is None:
+                        built_summary = escalation_summary.build(
+                            num_guests=state.slots.get("num_guests"),
+                            check_in=_parse_iso_date(state.slots.get("check_in")),
+                            check_out=_parse_iso_date(state.slots.get("check_out")),
+                            nights=state.slots.get("nights"),
+                            room_name=(room.spoken_name or room.display_name or room.name) if room is not None else None,
+                            guest_texts=guest_texts,
+                        )
+                    args = EscalateToHostArgs(
+                        property_id=property_id,
+                        reason=reason,
+                        urgency=urgency,
+                        guest_phone=guest_phone or caller_number,
+                        call_summary=call_summary,
                     )
-                args = EscalateToHostArgs(
-                    property_id=property_id,
-                    reason=reason,
-                    urgency=urgency,
-                    guest_phone=guest_phone or caller_number,
-                    call_summary=call_summary,
-                )
-                result = await tool_handlers.handle_escalate_to_host(
-                    db,
-                    args,
-                    call_session_id,
-                    host_user_id,
-                    guest_profile_id=guest_profile_id,
-                    built_summary=built_summary,
-                )
-                state.mark_escalated()
-            except ValidationError as exc:
-                result = ToolOutcome.invalid_arguments(exc)
-            except Exception as exc:  # noqa: BLE001 - whatever broke, the request must still reach someone
-                logger.exception("escalate_to_host failed for call_session_id={}", call_session_id)
-                result = _escalation_crashed(exc, reason, urgency, guest_phone or caller_number, call_summary, property_id)
-            _note_escalation_failure(result)
+                    result = await tool_handlers.handle_escalate_to_host(
+                        db,
+                        args,
+                        call_session_id,
+                        host_user_id,
+                        guest_profile_id=guest_profile_id,
+                        built_summary=built_summary,
+                    )
+                    state.mark_escalated()
+                except ValidationError as exc:
+                    result = ToolOutcome.invalid_arguments(exc)
+                except Exception as exc:  # noqa: BLE001 - whatever broke, the request must still reach someone
+                    logger.exception("escalate_to_host failed for call_session_id={}", call_session_id)
+                    result = _escalation_crashed(exc, reason, urgency, guest_phone or caller_number, call_summary, property_id)
+                _note_escalation_failure(result)
+            state.escalation_emergency = urgency == "emergency"  # only now is it true to say anyone was told
+            return result
+
+        # Shielded: a guest talking over Mira cancels the tool call, and must not cancel the ticket with it.
+        result = await asyncio.shield(background.spawn(write()))
         await params.result_callback(result)
 
     @tool()
@@ -916,30 +923,35 @@ def build_voice_tools(
             )
             or None
         )
-        async with escalation_lock, AsyncSessionLocal() as db:
-            try:
-                urgent = emergency.is_emergency(reason, *_recent_guest_texts(params, limit=2))
-                if urgent and not emergency.is_emergency(reason):
-                    reason = f"Emergency: {reason or 'guest asked for the host'}"
-                args = RequestHostTransferArgs(reason=reason)
-                result = await tool_handlers.handle_request_host_transfer(
-                    db,
-                    args,
-                    call_session_id,
-                    property_id,
-                    host_user_id,
-                    guest_profile_id=guest_profile_id,
-                    context_property_id=_uuid_or_none(state.selected_property_id),
-                )
-                state.mark_escalated()
-                if urgent and result in tool_handlers.FELL_BACK_REPLIES:  # no live transfer: a ticket instead
-                    state.escalation_emergency = True
-            except ValidationError as exc:
-                result = ToolOutcome.invalid_arguments(exc)
-            except Exception as exc:  # noqa: BLE001 - whatever broke, the request must still reach someone
-                logger.exception("request_host_transfer failed for call_session_id={}", call_session_id)
-                result = _escalation_crashed(exc, reason or "Guest asked for the host", "high", caller_number, None)
-            _note_escalation_failure(result)
+        async def write():
+            nonlocal reason
+            async with escalation_lock, AsyncSessionLocal() as db:
+                try:
+                    urgent = emergency.is_emergency(reason, *_recent_guest_texts(params, limit=2))
+                    if urgent and not emergency.is_emergency(reason):
+                        reason = f"Emergency: {reason or 'guest asked for the host'}"
+                    args = RequestHostTransferArgs(reason=reason)
+                    result = await tool_handlers.handle_request_host_transfer(
+                        db,
+                        args,
+                        call_session_id,
+                        property_id,
+                        host_user_id,
+                        guest_profile_id=guest_profile_id,
+                        context_property_id=_uuid_or_none(state.selected_property_id),
+                    )
+                    state.mark_escalated()
+                    if urgent and result in tool_handlers.FELL_BACK_REPLIES:  # no live transfer: a ticket instead
+                        state.escalation_emergency = True
+                except ValidationError as exc:
+                    result = ToolOutcome.invalid_arguments(exc)
+                except Exception as exc:  # noqa: BLE001 - whatever broke, the request must still reach someone
+                    logger.exception("request_host_transfer failed for call_session_id={}", call_session_id)
+                    result = _escalation_crashed(exc, reason or "Guest asked for the host", "high", caller_number, None)
+                _note_escalation_failure(result)
+            return result
+
+        result = await asyncio.shield(background.spawn(write()))  # an interruption must not lose the request
         await params.result_callback(result)
 
     @tool()
@@ -980,7 +992,7 @@ def build_voice_tools(
         nights: int | None = None,
         guest_offer: float | None = None,
         num_guests: int | None = None,
-        guest_loyalty: GuestLoyalty = "new",
+        guest_loyalty: GuestLoyalty | None = None,
         stay_scope: str | None = None,
         rooms: int | None = None,
     ):
@@ -1026,7 +1038,7 @@ def build_voice_tools(
                     nights=nights,
                     guest_offer=guest_offer,
                     num_guests=num_guests,
-                    guest_loyalty=guest_loyalty,
+                    guest_loyalty=guest_loyalty or "new",
                     stay_scope=stay_scope,
                     rooms=rooms,
                 )

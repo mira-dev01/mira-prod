@@ -11,6 +11,7 @@ database's health -- an IntegrityError is an application bug, not an outage.
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 from sqlalchemy import event
@@ -61,13 +62,17 @@ class ObservabilityMiddleware:
             request_id_var.reset(token)
 
 
+def is_database_failure(original, sqlalchemy_exception, is_disconnect: bool) -> bool:
+    if isinstance(original, asyncio.CancelledError):  # the guest interrupted: the database did nothing wrong
+        return False
+    return is_disconnect or isinstance(sqlalchemy_exception, (sa_exc.OperationalError, sa_exc.InterfaceError))
+
+
 def install_db_hook(async_engine) -> None:
     @event.listens_for(async_engine.sync_engine, "handle_error")
     def _on_db_error(context) -> None:  # pragma: no cover - exercised via real DB failures
         try:
-            if context.is_disconnect or isinstance(
-                context.sqlalchemy_exception, (sa_exc.OperationalError, sa_exc.InterfaceError)
-            ):
+            if is_database_failure(context.original_exception, context.sqlalchemy_exception, context.is_disconnect):
                 health.record("postgres", "error", error=context.original_exception, kind="connection_error", op="query")
         except Exception:
             pass

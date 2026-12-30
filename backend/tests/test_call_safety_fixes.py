@@ -103,9 +103,8 @@ def test_ordinary_questions_are_not_emergencies(words):
     assert not emergency.is_emergency(words)
 
 
-async def test_an_emergency_escalation_gets_the_emergency_line():
-    spoken, _ = await _speak([_call("escalate_to_host", urgency="emergency"), *_response("Noted.")])
-    assert spoken == EMERGENCY_TEXT == "This sounds urgent. I have notified the host/team on high priority."
+async def test_the_line_is_exactly_the_one_agreed():
+    assert EMERGENCY_TEXT == "This sounds urgent. I have notified the host/team on high priority."
 
 
 async def test_the_server_tagged_emergency_gets_the_emergency_line_after_any_tool():

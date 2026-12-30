@@ -17,7 +17,12 @@ import uuid
 from sqlalchemy import select
 
 from app.database import AsyncSessionLocal, engine
-from app.models.call_quality_event import CALL_METRICS_RULE, CallQualityEvent
+from app.models.call_quality_event import (
+    AUDIO_INPUT_TELEMETRY_RULE,
+    CALL_METRICS_RULE,
+    CALL_SCORECARD_RULE,
+    CallQualityEvent,
+)
 from app.models.call_session import CallSession
 from app.services.call_scorecard import build_scorecard
 
@@ -28,7 +33,18 @@ async def _score(db, session: CallSession) -> dict:
             CallQualityEvent.call_session_id == session.id, CallQualityEvent.rule == CALL_METRICS_RULE
         )
     )
-    return build_scorecard(transcript=session.transcript, metrics_summary=summary or None)
+
+    async def stored(rule: str) -> dict:
+        query = select(CallQualityEvent.metadata_json).where(
+            CallQualityEvent.call_session_id == session.id, CallQualityEvent.rule == rule
+        )
+        return await db.scalar(query.order_by(CallQualityEvent.created_at.desc()).limit(1)) or {}
+
+    audio = (await stored(AUDIO_INPUT_TELEMETRY_RULE)).get("summary")
+    guards = (await stored(CALL_SCORECARD_RULE)).get("scorecard", {}).get("guard_decisions")
+    return build_scorecard(
+        transcript=session.transcript, metrics_summary=summary or None, guard_decisions=guards, audio_summary=audio
+    )
 
 
 async def main() -> int:

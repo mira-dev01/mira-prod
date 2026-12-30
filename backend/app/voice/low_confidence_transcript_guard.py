@@ -94,7 +94,7 @@ def is_weak_fragment(c: "Classification", text: str) -> bool:
     if c.reason != "short_utterance" or c.probability is None or c.probability >= DEFAULT_LANGUAGE_PROBABILITY_THRESHOLD:
         return False
     tokens = [t.strip(_PUNCT).lower() for t in text.split()]
-    return not any(t in _STOP_WORDS or t in _NUMBER_WORDS or any(ch.isdigit() for ch in t) for t in tokens)
+    return not any(t in _STOP_WORDS or t in _YES_NO_WORDS or t in _NUMBER_WORDS or any(ch.isdigit() for ch in t) for t in tokens)
 
 
 @dataclass(frozen=True)
